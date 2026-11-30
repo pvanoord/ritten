@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Vaste adressen</h1>
+<p class="muted">Deze adressen kies je bij een rit met één tik. Je kunt ook bij het invoeren van een rit op
+  "☆ Dit adres opslaan" tikken.</p>
+
+<form method="post" class="card form">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="add">
+  <label>Naam <input name="label" placeholder="bijv. Werk, Klant Jansen" required maxlength="60"></label>
+  <label>Adres <input name="address" value="{{ prefill }}" placeholder="Straat 1, Plaats" required></label>
+  <button class="btn primary" type="submit">Opslaan</button>
+</form>
+
+{% for a in saved %}
+<div class="card">
+  {% if a.id %}
+  <form method="post" class="form">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="id" value="{{ a.id }}">
+    <div class="two">
+      <label>Naam <input name="label" value="{{ a.label }}" required maxlength="60"></label>
+      <label>Adres <input name="address" value="{{ a.address }}" required></label>
+    </div>
+    <div class="actions">
+      <button class="btn small" name="action" value="update">Bijwerken</button>
+      <button class="btn small danger" name="action" value="delete" formnovalidate
+        onclick="return confirm('{{ a.label }} verwijderen?')">Verwijderen</button>
+    </div>
+  </form>
+  {% else %}
+  <b>{{ a.label }}</b><br><span class="muted">{{ a.address }} · thuisadres, wijzigen via
+    <a href="{{ url_for('account') }}">Account</a></span>
+  {% endif %}
+</div>
+{% else %}
+<p class="muted">Nog geen vaste adressen.</p>
+{% endfor %}
+{% endblock %}

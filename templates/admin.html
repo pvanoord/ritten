@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Beheer</h1>
+{% for u in users %}
+<div class="card">
+  <b>{{ u.name }}</b> <span class="muted">{{ u.username }} · {{ u.n }} ritten{% if u.is_admin %} · beheerder{% endif %}{% if not u.active %} · uitgeschakeld{% endif %}</span>
+  <div class="actions">
+    <a class="btn small" href="{{ url_for('export', jaar=year, gebruiker=u.id) }}">Export {{ year }}</a>
+    <form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="uid" value="{{ u.id }}"><input type="hidden" name="action" value="toggle">
+      <button class="btn small">{{ 'Uitschakelen' if u.active else 'Inschakelen' }}</button></form>
+    <form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="uid" value="{{ u.id }}"><input type="hidden" name="action" value="toggle_admin">
+      <button class="btn small">{{ 'Geen beheerder' if u.is_admin else 'Maak beheerder' }}</button></form>
+  </div>
+  <form method="post" class="inline">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="uid" value="{{ u.id }}"><input type="hidden" name="action" value="reset">
+    <input type="password" name="password" placeholder="Nieuw wachtwoord" minlength="8" autocomplete="new-password">
+    <button class="btn small">Reset</button>
+  </form>
+</div>
+{% endfor %}
+
+<h2>Auto's</h2>
+<a class="btn small" href="{{ url_for('vehicle_form') }}">+ Auto toevoegen</a>
+{% for v in vehicles %}
+<a class="card vehicle" href="{{ url_for('vehicle_form', vid=v.id) }}">
+  <b class="plate">{{ v.kenteken }}</b> {{ v.merk }} {{ v.type }}<br>
+  <span class="muted">{{ v.owner_name }}{% if v.drivers %} + {{ v.drivers }}{% endif %} ·
+    {{ v.start_date|nl_date }} t/m {{ v.end_date|nl_date if v.end_date else 'heden' }}</span>
+</a>
+{% else %}
+<p class="muted">Nog geen auto's.</p>
+{% endfor %}
+
+<h2>Gebruiker toevoegen</h2>
+<form method="post" class="card form">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="create">
+  <label>Naam <input name="name" required></label>
+  <label>Gebruikersnaam <input name="username" autocapitalize="none" required></label>
+  <label>Wachtwoord <input type="password" name="password" minlength="8" required autocomplete="new-password"></label>
+  <label class="check"><input type="checkbox" name="is_admin" value="1"> Beheerder</label>
+  <button class="btn primary" type="submit">Toevoegen</button>
+</form>
+{% endblock %}
