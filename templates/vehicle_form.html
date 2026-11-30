@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ 'Auto bewerken' if vid else 'Auto toevoegen' }}</h1>
+<form method="post" class="card form">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Kenteken <input name="kenteken" value="{{ v.kenteken or '' }}" required autocapitalize="characters" placeholder="AB-123-C"></label>
+  <div class="two">
+    <label>Merk <input name="merk" value="{{ v.merk or '' }}" required></label>
+    <label>Type <input name="type" value="{{ v.type or '' }}" required></label>
+  </div>
+  {% if user.is_admin %}
+  <label>Hoofdgebruiker <small>(aan wie de auto ter beschikking staat)</small>
+    <select name="owner_id">
+      {% for u in all_users %}<option value="{{ u.id }}" {% if u.id == owner_id %}selected{% endif %}>{{ u.name }}</option>{% endfor %}
+    </select>
+  </label>
+  {% endif %}
+  <div class="two">
+    <label>In gebruik vanaf <input type="date" name="start_date" value="{{ v.start_date or '' }}" required></label>
+    <label>In gebruik tot <input type="date" name="end_date" value="{{ v.end_date or '' }}"></label>
+  </div>
+  <label>Kilometerstand bij start <small>(optioneel, vult de eerste rit voor)</small>
+    <input type="number" inputmode="numeric" name="start_km" value="{{ v.start_km or '' }}"></label>
+  {% if not vid and has_open %}
+  <label class="check"><input type="checkbox" name="close_previous" value="1" checked>
+    Huidige auto van de hoofdgebruiker afsluiten op de dag vóór de ingangsdatum</label>
+  {% endif %}
+  <button class="btn primary big" type="submit">Opslaan</button>
+</form>
+
+{% if vid %}
+<div class="card">
+  <h2 style="margin-top:0">Extra bestuurders</h2>
+  <p class="muted">Gekoppelde gebruikers kunnen ritten met deze auto registreren. Hun ritten tellen mee in de
+    kilometerstanden en staan in jouw export met hun naam erbij.</p>
+  {% for d in drivers %}
+  <form method="post" action="{{ url_for('vehicle_driver', vid=vid) }}" class="driver">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="user_id" value="{{ d.id }}"><input type="hidden" name="action" value="remove">
+    <span>{{ d.name }} <span class="muted">({{ d.username }})</span></span>
+    <button class="btn small" onclick="return confirm('{{ d.name }} ontkoppelen?')">Ontkoppelen</button>
+  </form>
+  {% else %}
+  <p class="muted">Nog geen extra bestuurders.</p>
+  {% endfor %}
+  {% if candidates %}
+  <form method="post" action="{{ url_for('vehicle_driver', vid=vid) }}" class="inline" style="margin-top:10px">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="add">
+    <select name="user_id">{% for u in candidates %}<option value="{{ u.id }}">{{ u.name }}</option>{% endfor %}</select>
+    <button class="btn small primary">Koppelen</button>
+  </form>
+  {% else %}
+  <p class="muted">Er zijn geen andere gebruikers om te koppelen{% if user.is_admin %}; maak ze aan via Beheer{% endif %}.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,12 @@
+services:
+  ritten:
+    build: .
+    container_name: ritten
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"   # alleen lokaal; zet er een reverse proxy met HTTPS voor
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Europe/Amsterdam
+      - SECURE_COOKIES=1        # zet op 0 als je (tijdelijk) zonder HTTPS test

@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Auto's</h1>
+<a class="btn primary" href="{{ url_for('vehicle_form') }}">+ Auto toevoegen</a>
+<p class="muted">Wissel je van (lease)auto? Voeg de nieuwe auto toe met de ingangsdatum; de vorige wordt dan automatisch afgesloten op de dag ervoor. Open een auto om extra bestuurders te koppelen.</p>
+{% for v in vehicles %}
+{% set tag = 'a' if (v.is_owner or user.is_admin) else 'div' %}
+<{{ tag }} class="card vehicle" {% if tag == 'a' %}href="{{ url_for('vehicle_form', vid=v.id) }}"{% endif %}>
+  <b class="plate">{{ v.kenteken }}</b> {{ v.merk }} {{ v.type }}<br>
+  <span class="muted">{{ v.start_date|nl_date }} t/m {{ v.end_date|nl_date if v.end_date else 'heden' }}
+  {% if not v.end_date or v.end_date >= today %}· in gebruik{% endif %}
+  {% if not v.is_owner %}· je bent bestuurder (hoofdgebruiker: {{ v.owner_name }}){% endif %}</span>
+</{{ tag }}>
+{% else %}
+<p class="muted">Nog geen auto's.</p>
+{% endfor %}
+{% endblock %}

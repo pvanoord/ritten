@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block content %}
+{% if not has_vehicle %}
+<div class="card">
+  <p>Welkom! Voeg eerst je auto toe (kenteken, merk, type en vanaf wanneer je hem gebruikt).</p>
+  <a class="btn primary" href="{{ url_for('vehicle_form') }}">Auto toevoegen</a>
+</div>
+{% else %}
+<a class="btn primary big" href="{{ url_for('trip_form') }}">+ Nieuwe rit</a>
+
+<div class="card stats">
+  <form method="get" class="year">
+    <select name="jaar" onchange="this.form.submit()">
+      {% for y in years %}<option {% if y == year %}selected{% endif %}>{{ y }}</option>{% endfor %}
+    </select>
+  </form>
+  <div><span>Zakelijk</span><b>{{ totals.zakelijk|km }}</b></div>
+  <div><span>Woon-werk</span><b>{{ totals.woonwerk|km }}</b></div>
+  <div class="{% if private_total > 500 %}over{% elif private_total > 400 %}near{% endif %}">
+    <span>Privé{% if detour %} (incl. {{ detour|km }} omrij){% endif %}</span><b>{{ private_total|km }} / 500</b>
+  </div>
+  <a class="btn" href="{{ url_for('export', jaar=year) }}">Excel-export {{ year }}</a>
+</div>
+
+{% for t in trips %}
+<div class="trip kind-{{ t.kind }}">
+  <a class="trip-main" href="{{ url_for('trip_form', tid=t.id) }}">
+    <div class="row1"><b>{{ t.date|nl_date }}</b><span class="tag">{{ KINDS[t.kind] }}</span>
+      <span class="dist">{{ (t.end_km - t.start_km)|km }} km</span></div>
+    <div class="addr">{{ t.from_addr }} → {{ t.to_addr }}</div>
+    <div class="meta">{% if t.user_id != user.id %}<b>{{ t.driver_name }}</b> · {% endif %}{{ t.kenteken }} ·{{ t.start_km|km }} – {{ t.end_km|km }}{% if t.note %} · {{ t.note }}{% endif %}</div>
+  </a>
+  {% if t.user_id == user.id %}<a class="retour" href="{{ url_for('trip_form', retour=t.id) }}" title="Retourrit">⇄</a>{% endif %}
+</div>
+{% else %}
+<p class="muted">Nog geen ritten in {{ year }}.</p>
+{% endfor %}
+{% endif %}
+{% endblock %}

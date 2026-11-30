@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f3a5f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ritten">
+<link rel="manifest" href="{{ url_for('manifest') }}">
+<link rel="icon" href="{{ url_for('static', filename='icon.svg') }}" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{{ url_for('static', filename='icon-192.png') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<title>{% block title %}Ritten{% endblock %}</title>
+</head>
+<body>
+{% if user %}
+<header>
+  <a class="brand" href="{{ url_for('index') }}">Ritten</a>
+  <nav>
+    <a href="{{ url_for('index') }}">Ritten</a>
+    <a href="{{ url_for('vehicles') }}">Auto's</a>
+    <a href="{{ url_for('addresses') }}">Adressen</a>
+    {% if user.is_admin %}<a href="{{ url_for('admin') }}">Beheer</a>{% endif %}
+    <a href="{{ url_for('account') }}">Account</a>
+  </nav>
+</header>
+{% endif %}
+<main>
+  {% for cat, msg in get_flashed_messages(with_categories=true) %}
+  <div class="flash {{ cat }}">{{ msg }}</div>
+  {% endfor %}
+  {% block content %}{% endblock %}
+</main>
+<footer>Ritten {{ VERSION }}</footer>
+</body>
+</html>
