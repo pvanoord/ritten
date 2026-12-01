@@ -1,6 +1,6 @@
 # Ritten – zelf gehoste kilometerregistratie
 
-> **Versie 0.1.1-dev – development release.** Werkt, maar is nog in ontwikkeling. Zie [CHANGELOG.md](CHANGELOG.md).
+> **Versie 0.1.1.** Werkt, maar is nog in ontwikkeling. Zie [CHANGELOG.md](CHANGELOG.md).
 
 Kleine webapp om ritten vanaf je telefoon bij te houden volgens de eisen van de Belastingdienst
 voor een sluitende rittenregistratie (auto van de zaak / lease, < 500 km privé).
