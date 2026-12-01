@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1-dev – 2026-12-01
+## 0.1.1 – 2026-12-01
 
 - Licht thema is nu standaard; op de Account-pagina kies je per apparaat Licht, Donker of Automatisch (volgt systeem)
 - Bij het kiezen van een opgeslagen adres wordt de naam ook in het veld "Dit adres opslaan" ingevuld
