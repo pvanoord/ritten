@@ -128,7 +128,11 @@ r = c.get("/rit/nieuw"); assert 'data-addr="Nieuw kantoor 9, Utrecht"' in r.text
 r = rit(vehicle_id=str(r.text and 3), date="2026-03-01", start_km="100", end_km="130", from_addr="Piethuis 3, Zeist",
         to_addr="Bouwplaats Noord, Amersfoort", save_to_label="Bouwplaats Noord")
 assert "Adres opgeslagen als &#39;Bouwplaats Noord&#39;" in r.text, r.text[-1500:]
-r = c.get("/rit/nieuw"); assert 'data-addr="Bouwplaats Noord, Amersfoort"' in r.text
+r = c.get("/rit/nieuw"); assert 'data-addr="Bouwplaats Noord, Amersfoort"' in r.text and 'data-label="Bouwplaats Noord"' in r.text
+# gekozen opgeslagen adres (label ingevuld via chip) wordt niet opnieuw opgeslagen
+r = rit(vehicle_id="3", date="2026-03-02", start_km="130", end_km="160", from_addr="Bouwplaats Noord, Amersfoort",
+        to_addr="Piethuis 3, Zeist", save_from_label="Bouwplaats Noord")
+assert "Rit opgeslagen" in r.text and "Adres opgeslagen" not in r.text, r.text[-1500:]
 # bijwerken / verwijderen
 import re as _re
 aid = _re.search(r'name="id" value="(\d+)"', c.get("/adressen").text).group(1)

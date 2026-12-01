@@ -1,7 +1,9 @@
+/* Thema: standaard licht; "dark" altijd donker; "auto" volgt het systeem (keuze op de Account-pagina). */
 :root { --blue:#1f3a5f; --bg:#f3f5f8; --card:#fff; --text:#1b1f24; --muted:#6b7480; --line:#dde2e8;
-  --green:#2e7d4f; --orange:#c77700; --red:#b3261e; }
+  --green:#2e7d4f; --orange:#c77700; --red:#b3261e; --link:#1f3a5f; color-scheme:light; }
+:root[data-theme=dark] { --bg:#111418; --card:#1b2027; --text:#e8ebef; --muted:#9aa3ad; --line:#2c333c; --link:#8fb4e3; color-scheme:dark; }
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#111418; --card:#1b2027; --text:#e8ebef; --muted:#9aa3ad; --line:#2c333c; }
+  :root[data-theme=auto] { --bg:#111418; --card:#1b2027; --text:#e8ebef; --muted:#9aa3ad; --line:#2c333c; --link:#8fb4e3; color-scheme:dark; }
 }
 * { box-sizing: border-box; }
 body { margin:0; font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
@@ -33,8 +35,7 @@ input[type=checkbox], input[type=radio] { display:inline; width:auto; margin:0 6
 .pill input { position:absolute; opacity:0; }
 .pill span { display:block; text-align:center; padding:10px 4px; border:1px solid var(--line); border-radius:9px; color:var(--text); font-size:15px; }
 .pill input:checked + span { background:var(--blue); color:#fff; border-color:var(--blue); }
-details { margin:8px 0; } summary { cursor:pointer; color:var(--blue); font-size:15px; padding:6px 0; }
-@media (prefers-color-scheme: dark) { summary { color:#8fb4e3; } }
+details { margin:8px 0; } summary { cursor:pointer; color:var(--link); font-size:15px; padding:6px 0; }
 .flash { padding:10px 12px; border-radius:9px; margin:8px 0; font-size:15px; }
 .flash.ok { background:#e3f3e9; color:#1d5434; } .flash.error { background:#fbe5e3; color:#7d1b14; }
 .flash.warn { background:#fff3d6; color:#6b4500; }

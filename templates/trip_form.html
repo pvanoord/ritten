@@ -35,7 +35,7 @@
       <input name="{{ field }}_addr" id="{{ field }}_addr" list="addrs" value="{{ t[field ~ '_addr'] or '' }}" required autocomplete="off"></label>
     {% if saved %}
     <div class="chips">
-      {% for a in saved %}<button type="button" class="chip" data-target="{{ field }}_addr" data-addr="{{ a.address }}">{{ a.label }}</button>{% endfor %}
+      {% for a in saved %}<button type="button" class="chip" data-target="{{ field }}_addr" data-addr="{{ a.address }}" data-label="{{ a.label }}">{{ a.label }}</button>{% endfor %}
     </div>
     {% endif %}
     <button type="button" class="link save-toggle" data-for="{{ field }}">☆ Dit adres opslaan</button>
@@ -77,11 +77,30 @@
     out.textContent = (s.value && e.value) ? (d > 0 ? d + ' km' : 'Eindstand moet hoger zijn dan beginstand') : '';
   }
   s.addEventListener('input', upd); e.addEventListener('input', upd); upd();
+  // Gekozen opgeslagen adres: chip markeren en de naam in het opslaan-veld zetten.
+  function pick(field, chip) {
+    const lab = document.getElementById('save_' + field);
+    document.querySelectorAll('.chip[data-target="' + field + '_addr"]').forEach(function (x) {
+      x.classList.toggle('on', x === chip);
+    });
+    if (chip) { lab.value = chip.dataset.label; lab.dataset.auto = '1'; }
+    else if (lab.dataset.auto) { lab.value = ''; delete lab.dataset.auto; }
+  }
   document.querySelectorAll('.chip').forEach(function (b) {
     b.addEventListener('click', function () {
-      const inp = document.getElementById(b.dataset.target); inp.value = b.dataset.addr;
-      b.parentNode.querySelectorAll('.chip').forEach(function (x) { x.classList.toggle('on', x === b); });
+      document.getElementById(b.dataset.target).value = b.dataset.addr;
+      pick(b.dataset.target.replace('_addr', ''), b);
     });
+  });
+  ['from', 'to'].forEach(function (field) {
+    const inp = document.getElementById(field + '_addr'), lab = document.getElementById('save_' + field);
+    function match() {
+      return Array.prototype.find.call(document.querySelectorAll('.chip[data-target="' + field + '_addr"]'),
+        function (x) { return x.dataset.addr === inp.value.trim(); }) || null;
+    }
+    inp.addEventListener('input', function () { pick(field, match()); });
+    lab.addEventListener('input', function () { delete lab.dataset.auto; });
+    pick(field, match());
   });
   document.querySelectorAll('.save-toggle').forEach(function (b) {
     b.addEventListener('click', function () {
