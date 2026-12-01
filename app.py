@@ -542,6 +542,8 @@ def validate_trip(f, uid, trip_id=None):
     to_addr = f.get("to_addr", "").strip()
     if not from_addr or not to_addr:
         raise ValueError("Vertrek- en aankomstadres zijn verplicht.")
+    if " ".join(from_addr.split()).casefold() == " ".join(to_addr.split()).casefold():
+        raise ValueError("Vertrek- en aankomstadres mogen niet hetzelfde zijn.")
     kind = f.get("kind")
     if kind not in KINDS:
         raise ValueError("Kies het soort rit.")

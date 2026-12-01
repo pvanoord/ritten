@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 – 2026-12-01
+
+- Keuzemenu voor de auto en datumvelden zijn niet breder dan hun inhoud
+- Vertrek- en aankomstadres mogen niet hetzelfde zijn (controle in formulier en op de server)
+
 ## 0.1.1 – 2026-12-01
 
 - Licht thema is nu standaard; op de Account-pagina kies je per apparaat Licht, Donker of Automatisch (volgt systeem)

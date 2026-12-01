@@ -49,6 +49,8 @@ r = rit(date="2026-02-03", start_km="10130", end_km="10140", kind="prive", to_ad
 assert "30 km niet geregistreerd" in r.text
 # omrij
 assert "Rit opgeslagen" in rit(date="2026-02-04", start_km="10140", end_km="10200", detour_km="12").text
+# vertrek == aankomst
+assert "mogen niet hetzelfde" in rit(date="2026-02-05", start_km="10200", end_km="10210", from_addr="Klant BV, Amsterdam", to_addr="klant bv,  Amsterdam").text
 # buiten periode
 assert "niet in gebruik" in rit(date="2025-12-31", start_km="9000", end_km="9010").text
 
