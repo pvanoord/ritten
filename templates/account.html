@@ -11,6 +11,24 @@
   <label>Nieuw wachtwoord <input type="password" name="new_password" minlength="8" autocomplete="new-password"></label>
   <button class="btn primary" type="submit">Opslaan</button>
 </form>
+<div class="card form">
+  <h2>Weergave</h2>
+  <label>Thema <small>(geldt voor dit apparaat)</small>
+    <select id="theme">
+      <option value="light">Licht</option>
+      <option value="dark">Donker</option>
+      <option value="auto">Automatisch (volgt systeem)</option>
+    </select></label>
+</div>
+<script>
+(function () {
+  const sel = document.getElementById('theme');
+  sel.value = document.documentElement.dataset.theme;
+  sel.addEventListener('change', function () {
+    localStorage.setItem('theme', sel.value); document.documentElement.dataset.theme = sel.value;
+  });
+})();
+</script>
 <form method="post" action="{{ url_for('logout') }}">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
   <button class="btn" type="submit">Uitloggen</button>

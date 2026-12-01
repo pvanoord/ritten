@@ -633,9 +633,10 @@ def trip_form(tid=None):
                 "detour_km, note, created_at, updated_at) VALUES (:uid, :vehicle_id, :date, :start_km, :end_km, "
                 ":from_addr, :to_addr, :kind, :route, :detour_km, :note, :ts, :ts)", {**data, "uid": uid, "ts": ts})
             log_history(cur.lastrowid, "aangemaakt", None, data)
+        saved = {(r["label"], r["address"]) for r in saved_addresses(uid)}
         for field in ("from", "to"):
             label = request.form.get(f"save_{field}_label", "").strip()
-            if label:
+            if label and (label, data[f"{field}_addr"]) not in saved:
                 save_address(uid, label, data[f"{field}_addr"])
                 flash(f"Adres opgeslagen als '{label}'.", "ok")
         db().commit()

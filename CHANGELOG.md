@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1-dev – 2026-12-01
+
+- Licht thema is nu standaard; op de Account-pagina kies je per apparaat Licht, Donker of Automatisch (volgt systeem)
+- Bij het kiezen van een opgeslagen adres wordt de naam ook in het veld "Dit adres opslaan" ingevuld
+- Een gekozen opgeslagen adres wordt bij het opslaan van de rit niet opnieuw opgeslagen
+
 ## 0.1.0-dev – 2026-11-30
 
 Eerste development release. Nog niet geschikt voor productiegebruik zonder eigen controle.
