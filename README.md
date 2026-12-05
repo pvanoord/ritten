@@ -23,11 +23,12 @@ Elke wijziging of verwijdering wordt vastgelegd in een historie (ook in de expor
 **Gebruikers:** de eerste gebruiker wordt beheerder; die maakt andere gebruikers aan. De beheerder kan per
 gebruiker een export maken en alle auto's beheren.
 
-**Gebruikers uitnodigen:** stel in *Beheer → E-mail* de SMTP-server en het afzenderadres in. SMTP kan
-STARTTLS, SSL/TLS of een lokale relay zonder authenticatie gebruiken; SMTP-wachtwoorden worden versleuteld
-opgeslagen. Daarna nodig je een gebruiker uit op diens e-mailadres, dat ook de gebruikersnaam wordt. De
-uitnodigingslink is eenmalig en verloopt na 24 uur; de gebruiker stelt zelf een wachtwoord in. Ongeactiveerde
-uitnodigingen kun je vanuit Beheer opnieuw versturen.
+**Gebruikers beheren:** maak in *Beheer* direct een gebruiker aan met naam, gebruikersnaam en wachtwoord
+(minimaal 8 tekens). Het account is meteen actief. E-mailinstellingen zijn alleen nog nodig om eerder verstuurde,
+openstaande uitnodigingen opnieuw te versturen. Daarvoor is een afzenderadres vereist; de SMTP-server is optioneel
+en valt dan terug op `localhost:25` zonder versleuteling. In Docker is `localhost` de container zelf, waar een lokale
+SMTP-relay bereikbaar moet zijn. Een SMTP-server kan ook expliciet worden ingevuld met STARTTLS, SSL/TLS of een
+lokale relay zonder authenticatie. SMTP-wachtwoorden worden versleuteld opgeslagen.
 
 **Vaste adressen:** onder *Adressen* sla je adressen op met een naam (Werk, Klant Jansen). Bij een rit kies je
 ze met één tik, of je tikt bij het adres op "☆ Dit adres opslaan". Het thuisadres uit *Account* staat er

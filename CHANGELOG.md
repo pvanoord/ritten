@@ -4,7 +4,8 @@
 
 - Optionele MFA met authenticator-app (TOTP), eenmalige herstelcodes en herinnering voor accounts die MFA nog niet hebben ingesteld
 - Bestaande databases worden automatisch uitgebreid zonder bestaande gebruikers- of ritgegevens te verwijderen
-- Uitnodigingen voor nieuwe gebruikers via configureerbare SMTP met eenmalige activatielink
+- Nieuwe gebruikers direct aanmaken met gebruikersnaam en wachtwoord; bestaande openstaande e-mailuitnodigingen blijven ondersteund
+- SMTP-server voor uitnodigingen is optioneel; leeg gebruikt localhost:25
 - Wachtwoordvelden zijn maximaal 25 tekens breed
 
 ## 0.1.2 – 2026-12-01
