@@ -3,9 +3,14 @@
 <h1>Beheer</h1>
 {% for u in users %}
 <div class="card">
-  <b>{{ u.name }}</b> <span class="muted">{{ u.username }} · {{ u.n }} ritten{% if u.is_admin %} · beheerder{% endif %}{% if not u.active %} · uitgeschakeld{% endif %}</span>
+  <b>{{ u.name }}</b> <span class="muted">{{ u.username }}{% if u.email %} · {{ u.email }}{% endif %} · {{ u.n }} ritten{% if u.is_admin %} · beheerder{% endif %}{% if u.invite_expires and not u.active %} · uitnodiging verstuurd{% elif not u.active %} · uitgeschakeld{% endif %}</span>
   <div class="actions">
     <a class="btn small" href="{{ url_for('export', jaar=year, gebruiker=u.id) }}">Export {{ year }}</a>
+    {% if u.invite_expires and not u.active %}
+    <form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="uid" value="{{ u.id }}"><input type="hidden" name="action" value="resend_invite">
+      <button class="btn small">Uitnodiging opnieuw sturen</button></form>
+    {% endif %}
     <form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
       <input type="hidden" name="uid" value="{{ u.id }}"><input type="hidden" name="action" value="toggle">
       <button class="btn small">{{ 'Uitschakelen' if u.active else 'Inschakelen' }}</button></form>
@@ -35,13 +40,38 @@
 {% endfor %}
 
 <h2>Gebruiker toevoegen</h2>
+<p class="muted">De gebruiker krijgt een eenmalige link en kiest zelf een wachtwoord. Het e-mailadres wordt ook de gebruikersnaam. De link verloopt na 24 uur.</p>
 <form method="post" class="card form">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
   <input type="hidden" name="action" value="create">
   <label>Naam <input name="name" required></label>
-  <label>Gebruikersnaam <input name="username" autocapitalize="none" required></label>
-  <label>Wachtwoord <input type="password" name="password" minlength="8" required autocomplete="new-password"></label>
+  <label>E-mailadres <input type="email" name="email" autocomplete="email" autocapitalize="none" required></label>
   <label class="check"><input type="checkbox" name="is_admin" value="1"> Beheerder</label>
-  <button class="btn primary" type="submit">Toevoegen</button>
+  <button class="btn primary" type="submit" {% if not mail_settings.configured %}disabled{% endif %}>Uitnodiging versturen</button>
+</form>
+
+<h2>E-mail</h2>
+<p class="muted">Optionele SMTP-configuratie voor uitnodigingen. {% if mail_settings.configured %}E-mail is ingesteld.{% else %}Vul de gegevens in om uitnodigingen te versturen.{% endif %}</p>
+<form method="post" class="card form" id="email">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="save_smtp">
+  <label>SMTP-server <input name="smtp_host" value="{{ mail_settings.host }}" autocomplete="off"></label>
+  <div class="two">
+    <label>Poort <input name="smtp_port" type="number" min="1" max="65535" value="{{ mail_settings.port }}"></label>
+    <label>Versleuteling
+      <select name="smtp_security">
+        <option value="starttls" {% if mail_settings.security == 'starttls' %}selected{% endif %}>STARTTLS</option>
+        <option value="ssl" {% if mail_settings.security == 'ssl' %}selected{% endif %}>SSL/TLS</option>
+        <option value="none" {% if mail_settings.security == 'none' %}selected{% endif %}>Geen (alleen lokale relay)</option>
+      </select>
+    </label>
+  </div>
+  <label>SMTP-gebruikersnaam <input name="smtp_username" value="{{ mail_settings.username }}" autocomplete="username"></label>
+  <label>SMTP-wachtwoord <input type="password" name="smtp_password" autocomplete="new-password" placeholder="{% if mail_settings.password_set %}Ingesteld; leeg laten om te behouden{% else %}Optioneel bij relay zonder login{% endif %}"></label>
+  {% if mail_settings.password_set %}
+  <label class="check"><input type="checkbox" name="clear_smtp_password" value="1"> Opgeslagen SMTP-wachtwoord wissen</label>
+  {% endif %}
+  <label>Afzenderadres <input type="email" name="smtp_sender" value="{{ mail_settings.sender }}" autocomplete="email"></label>
+  <button class="btn primary" type="submit">E-mailinstellingen opslaan</button>
 </form>
 {% endblock %}

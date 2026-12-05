@@ -1,6 +1,6 @@
 # Ritten – zelf gehoste kilometerregistratie
 
-> **Versie 0.1.2.** Werkt, maar is nog in ontwikkeling. Zie [CHANGELOG.md](CHANGELOG.md).
+> **Versie 0.2.** Werkt, maar is nog in ontwikkeling. Zie [CHANGELOG.md](CHANGELOG.md).
 
 Kleine webapp om ritten vanaf je telefoon bij te houden volgens de eisen van de Belastingdienst
 voor een sluitende rittenregistratie (auto van de zaak / lease, < 500 km privé).
@@ -23,6 +23,12 @@ Elke wijziging of verwijdering wordt vastgelegd in een historie (ook in de expor
 **Gebruikers:** de eerste gebruiker wordt beheerder; die maakt andere gebruikers aan. De beheerder kan per
 gebruiker een export maken en alle auto's beheren.
 
+**Gebruikers uitnodigen:** stel in *Beheer → E-mail* de SMTP-server en het afzenderadres in. SMTP kan
+STARTTLS, SSL/TLS of een lokale relay zonder authenticatie gebruiken; SMTP-wachtwoorden worden versleuteld
+opgeslagen. Daarna nodig je een gebruiker uit op diens e-mailadres, dat ook de gebruikersnaam wordt. De
+uitnodigingslink is eenmalig en verloopt na 24 uur; de gebruiker stelt zelf een wachtwoord in. Ongeactiveerde
+uitnodigingen kun je vanuit Beheer opnieuw versturen.
+
 **Vaste adressen:** onder *Adressen* sla je adressen op met een naam (Werk, Klant Jansen). Bij een rit kies je
 ze met één tik, of je tikt bij het adres op "☆ Dit adres opslaan". Het thuisadres uit *Account* staat er
 automatisch bij. Adressen zijn per gebruiker.
@@ -32,6 +38,12 @@ van de auto koppel je andere gebruikers als bestuurder. Zij kunnen dan ritten me
 kilometerstand loopt gewoon door. De hoofdgebruiker ziet (en kan corrigeren) alle ritten op zijn auto, met de
 naam van de bestuurder, en die staan ook in zijn export. Een bestuurder ziet alleen zijn eigen ritten.
 Ontkoppelen kan altijd; eerdere ritten blijven bewaard.
+
+**MFA:** gebruikers kunnen onder *Account* optioneel tweestapsverificatie instellen met een TOTP-authenticator-app door de QR-code te scannen of de sleutel handmatig in te voeren.
+Zodra ingeschakeld is een code vereist bij elke nieuwe login. Er worden eenmalige herstelcodes getoond; bewaar
+deze veilig. De app bewaart de TOTP-sleutel versleuteld in `data/ritten.db` en de encryptiesleutel in
+`data/mfa.key`. Maak van beide bestanden samen een back-up. Bestaande gebruikers krijgen na het inloggen een
+herinnering om MFA in te stellen; accounts blijven toegankelijk zonder MFA totdat de gebruiker dit activeert.
 
 ## Installatie (Docker)
 
@@ -68,8 +80,11 @@ DATA_DIR=/var/lib/ritten gunicorn -b 127.0.0.1:8000 --preload app:app
 
 ## Back-up
 
-Alle gegevens staan in `data/ritten.db` (SQLite). De Belastingdienst kan tot 7 jaar terug gegevens opvragen,
-dus maak regelmatig een back-up, bijvoorbeeld dagelijks via cron:
+Alle gegevens staan in `data/ritten.db` (SQLite). Als MFA is ingeschakeld of SMTP-authenticatie is ingesteld,
+is ook `data/mfa.key` nodig om de versleutelde MFA- en SMTP-sleutels te lezen. Back-up daarom de volledige
+`data/`-map; herstel de database en de sleutel altijd samen. Zonder `mfa.key` kunnen accounts met MFA niet
+inloggen en SMTP-wachtwoorden niet worden ontsleuteld. De Belastingdienst kan tot
+7 jaar terug gegevens opvragen, dus maak regelmatig een back-up, bijvoorbeeld dagelijks via cron:
 
 ```bash
 sqlite3 /pad/naar/ritten/data/ritten.db ".backup '/backup/ritten-$(date +\%F).db'"
@@ -78,6 +93,11 @@ sqlite3 /pad/naar/ritten/data/ritten.db ".backup '/backup/ritten-$(date +\%F).db
 Bewaar daarnaast per jaar de Excel-export.
 
 ## Updaten
+
+Maak vóór een productie-update eerst een back-up van de volledige `data/`-map. De eerste start van versie
+0.2 voegt MFA-, e-mail- en uitnodigingstabellen toe aan de bestaande SQLite-database; bestaande accounts, auto's en ritten
+blijven behouden. Zorg dat het proces de `data/`-map kan beschrijven. Gebruikers zonder MFA blijven inloggen
+met hun huidige wachtwoord en krijgen daarna een herinnering om MFA in te stellen.
 
 ```bash
 docker compose up -d --build

@@ -1,9 +1,14 @@
 """End-to-end test: python3 tests/test_app.py"""
 import os, re, sys, tempfile
+import sqlite3
+import stat
+import base64
+import xml.etree.ElementTree as ET
 tmp = tempfile.mkdtemp()
 os.environ["DATA_DIR"] = tmp
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import app as A
+import pyotp
 from openpyxl import load_workbook
 from io import BytesIO
 
@@ -25,6 +30,7 @@ r = post("/setup", dict(name="Jan Jansen", username="jan", password="geheim123")
 assert "Beheerder aangemaakt" in r.text, r.text
 r = post("/login", dict(username="jan", password="geheim123"))
 assert "Voeg eerst je auto" in r.text
+assert '<details class="nav-menu">' in r.text and 'aria-label="Hoofdnavigatie"' in r.text
 
 # auto 1
 r = post("/autos/nieuw", dict(kenteken="ab-123-c", merk="Volkswagen", type="ID.3", start_date="2026-01-01", start_km="10000"))
@@ -72,16 +78,78 @@ r = post("/rit/4/verwijderen", {}); assert "Rit verwijderd" in r.text
 
 # overzicht
 r = c.get("/?jaar=2026"); assert "Excel-export 2026" in r.text
-# tweede gebruiker
-r = post("/beheer", dict(action="create", name="Piet", username="piet", password="welkom123"))
-assert "aangemaakt" in r.text
+# SMTP and one-time email invitations
+sent_invites = []
+A.send_invitation_email = lambda settings, recipient, name, activation_url: sent_invites.append(
+    (settings, recipient, name, activation_url)
+)
+r = post("/beheer", dict(action="create", name="Piet", email="piet@example.test"))
+assert "Stel eerst de SMTP-server" in r.text
+with A.app.app_context():
+    assert not A.db().execute("SELECT 1 FROM users WHERE email='piet@example.test'").fetchone()
+r = post("/beheer", dict(
+    action="save_smtp", smtp_host="mail.example.test", smtp_port="587", smtp_security="starttls",
+    smtp_username="ritten", smtp_password="smtp-secret", smtp_sender="ritten@example.test",
+))
+assert "SMTP-instellingen opgeslagen" in r.text
+with A.app.app_context():
+    encrypted_password = A.db().execute(
+        "SELECT value FROM app_settings WHERE key='smtp_password'"
+    ).fetchone()["value"]
+    assert encrypted_password != "smtp-secret" and A.smtp_settings()["password"] == "smtp-secret"
+r = post("/beheer", dict(
+    action="save_smtp", smtp_host="mail.example.test", smtp_port="587", smtp_security="starttls",
+    smtp_username="ritten", smtp_password="", smtp_sender="ritten@example.test",
+))
+assert "SMTP-instellingen opgeslagen" in r.text
+with A.app.app_context():
+    assert A.smtp_settings()["password"] == "smtp-secret"  # empty input preserves the saved password
+
+def fail_sending_invitation(settings, recipient, name, activation_url):
+    raise OSError("SMTP server unavailable")
+
+A.send_invitation_email = fail_sending_invitation
+r = post("/beheer", dict(action="create", name="Test", email="test@example.test"))
+assert "Uitnodiging versturen is mislukt" in r.text
+with A.app.app_context():
+    assert not A.db().execute("SELECT 1 FROM users WHERE email='test@example.test'").fetchone()
+A.send_invitation_email = lambda settings, recipient, name, activation_url: sent_invites.append(
+    (settings, recipient, name, activation_url)
+)
+r = post("/beheer", dict(action="create", name="Piet", email="piet@example.test"))
+assert "Uitnodiging verstuurd naar piet@example.test" in r.text
+assert sent_invites[-1][1:3] == ("piet@example.test", "Piet")
+assert sent_invites[-1][0]["sender"] == "ritten@example.test"
+assert sent_invites[-1][0]["password"] == "smtp-secret"
+invite_token = re.search(r"/uitnodiging/([A-Za-z0-9_-]+)", sent_invites[-1][3]).group(1)
+with A.app.app_context():
+    invitee = A.db().execute("SELECT * FROM users WHERE email='piet@example.test'").fetchone()
+    assert invitee["username"] == "piet@example.test" and invitee["active"] == 0
+    invitee_id = invitee["id"]
+    A.db().execute(
+        "UPDATE user_invitations SET expires_at=? WHERE user_id=?",
+        ("2000-01-01T00:00:00", invitee_id),
+    )
+    A.db().commit()
+assert c.get(f"/uitnodiging/{invite_token}").status_code == 410
+r = post("/login", dict(username="piet@example.test", password="welkom123"))
+assert "Onjuiste gebruikersnaam of wachtwoord" in r.text
+r = post("/beheer", dict(action="resend_invite", uid=str(invitee_id)))
+assert "Uitnodiging opnieuw verstuurd" in r.text and len(sent_invites) == 2
+old_token = re.search(r"/uitnodiging/([A-Za-z0-9_-]+)", sent_invites[0][3]).group(1)
+assert c.get(f"/uitnodiging/{old_token}").status_code == 410  # resend invalidates the first link
+invite_token = re.search(r"/uitnodiging/([A-Za-z0-9_-]+)", sent_invites[-1][3]).group(1)
+r = post(f"/uitnodiging/{invite_token}", dict(password="welkom123", confirm_password="welkom123"))
+assert "Account geactiveerd" in r.text
+assert c.get(f"/uitnodiging/{invite_token}").status_code == 410  # activation is one-time
+assert c.get("/login").status_code == 200
 
 # --- extra bestuurder: piet aan XY-999-Z koppelen
 c.get("/autos/2")
 r = post("/autos/2/bestuurder", dict(action="add", user_id="2"))
 assert "Piet kan nu ritten registreren" in r.text and "Ontkoppelen" in r.text
 post("/logout", {})
-post("/login", dict(username="piet", password="welkom123"))
+post("/login", dict(username="piet@example.test", password="welkom123"))
 r = c.get("/autos"); assert "je bent bestuurder (hoofdgebruiker: Jan Jansen)" in r.text
 r = c.get("/rit/nieuw"); assert 'value="80"' in r.text   # doorlopende km-stand van Jan
 assert c.get("/autos/2").status_code == 404               # piet mag auto niet beheren
@@ -111,7 +179,7 @@ open(os.path.join(tmp, "voorbeeld_export.xlsx"), "wb").write(r.data)
 # ontkoppelen
 c.get("/autos/2"); r = post("/autos/2/bestuurder", dict(action="remove", user_id="2")); assert "geen bestuurder meer" in r.text
 post("/logout", {})
-post("/login", dict(username="piet", password="welkom123"))
+post("/login", dict(username="piet@example.test", password="welkom123"))
 assert "XY-999-Z" not in c.get("/autos").text
 assert c.get("/rit/1").status_code == 404
 assert c.get("/beheer").status_code == 403
@@ -145,3 +213,131 @@ post("/logout", {}); post("/login", dict(username="jan", password="geheim123"))
 assert "Nieuw kantoor 9" not in c.get("/adressen").text
 assert "Nieuw kantoor 9" not in c.get("/rit/nieuw").text
 print("ADRESSEN OK")
+
+# --- veilige, geleidelijke MFA-upgrade voor bestaande accounts
+assert "Beveilig je account met MFA" in c.get("/").text
+assert "MFA instellen" in c.get("/account").text
+r = post("/account/mfa", dict(action="start", password="geheim123"))
+assert "Voer de code" in r.text
+r = c.get("/account")
+secret = re.search(r'class="mfa-secret"><code>([A-Z2-7]+)</code>', r.text).group(1)
+qr_data = re.search(r'class="mfa-qr" src="data:image/svg\+xml;base64,([^"]+)"', r.text).group(1)
+qr_svg = base64.b64decode(qr_data)
+ET.fromstring(qr_svg)
+assert b"<svg" in qr_svg and "Scan deze QR-code".encode() in r.data
+r = post("/account/mfa", dict(action="enable", code=pyotp.TOTP(secret).now()))
+assert "MFA is ingeschakeld" in r.text
+assert r.text.count('class="mfa-code"') == 2
+recovery_codes = re.findall(r'class="recovery-code">([A-F0-9]+)</code>', r.text)
+assert len(recovery_codes) == 10
+with A.app.app_context():
+    mfa_user = A.db().execute("SELECT * FROM users WHERE username='jan'").fetchone()
+    assert mfa_user["mfa_enabled"] == 1 and A.decrypt_mfa_secret(mfa_user["mfa_secret"]) == secret
+    assert all(code not in mfa_user["mfa_secret"] for code in recovery_codes)
+assert stat.S_IMODE(os.stat(os.path.join(tmp, "mfa.key")).st_mode) == 0o600
+
+post("/logout", {})
+r = post("/login", dict(username="jan", password="geheim123"), follow=False)
+assert r.status_code == 302 and r.location.endswith("/mfa/verify")
+assert 'class="mfa-code"' in c.get("/mfa/verify").text
+assert c.get("/autos").status_code == 302  # password alone is not a logged-in session
+r = post("/mfa/verify", dict(code="wrong"), follow=True)
+assert "verificatiecode klopt niet" in r.text
+r = post("/mfa/verify", dict(code=pyotp.TOTP(secret).now()), follow=False)
+assert r.status_code == 302
+assert c.get("/account").status_code == 200
+
+# Een herstelcode werkt één keer, daarna alleen de authenticatorcode.
+post("/logout", {})
+post("/login", dict(username="jan", password="geheim123"), follow=False)
+r = post("/mfa/verify", dict(code=recovery_codes[0]), follow=False)
+assert r.status_code == 302
+post("/logout", {})
+post("/login", dict(username="jan", password="geheim123"), follow=False)
+r = post("/mfa/verify", dict(code=recovery_codes[0]), follow=True)
+assert "verificatiecode klopt niet" in r.text
+r = post("/mfa/verify", dict(code=pyotp.TOTP(secret).now()), follow=False)
+assert r.status_code == 302
+
+# Recovery codes can be regenerated only after verifying the password and a factor.
+r = post("/account/mfa", dict(action="regenerate", password="geheim123", code=pyotp.TOTP(secret).now()))
+new_recovery_codes = re.findall(r'class="recovery-code">([A-F0-9]+)</code>', r.text)
+assert len(new_recovery_codes) == 10 and set(new_recovery_codes).isdisjoint(recovery_codes)
+post("/logout", {})
+post("/login", dict(username="jan", password="geheim123"), follow=False)
+r = post("/mfa/verify", dict(code=recovery_codes[1]), follow=True)
+assert "verificatiecode klopt niet" in r.text  # regeneration invalidates every old code
+r = post("/mfa/verify", dict(code=new_recovery_codes[0]), follow=False)
+assert r.status_code == 302
+post("/logout", {})
+post("/login", dict(username="jan", password="geheim123"), follow=False)
+r = post("/mfa/verify", dict(code=pyotp.TOTP(secret).now()), follow=False)
+assert r.status_code == 302
+
+# Disabling MFA requires both the password and a valid second factor.
+r = post("/account/mfa", dict(action="disable", password="geheim123", code=pyotp.TOTP(secret).now()))
+assert "MFA is uitgeschakeld" in r.text
+assert "Beveilig je account met MFA" in r.text
+
+# Verify the additive migration preserves an existing 0.1.x user row.
+legacy_path = os.path.join(tmp, "legacy.db")
+legacy = sqlite3.connect(legacy_path)
+legacy.execute(
+    "CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, name TEXT NOT NULL, "
+    "password_hash TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, "
+    "home_address TEXT)"
+)
+legacy.execute("INSERT INTO users (username, name, password_hash) VALUES ('old', 'Existing', 'hash')")
+legacy.execute(
+    "CREATE TABLE vehicles (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, kenteken TEXT NOT NULL, "
+    "merk TEXT NOT NULL, type TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT, start_km INTEGER, "
+    "created_at TEXT NOT NULL)"
+)
+legacy.execute(
+    "CREATE TABLE trips (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, vehicle_id INTEGER NOT NULL, "
+    "date TEXT NOT NULL, start_km INTEGER NOT NULL, end_km INTEGER NOT NULL, from_addr TEXT NOT NULL, "
+    "to_addr TEXT NOT NULL, kind TEXT NOT NULL, route TEXT, detour_km INTEGER NOT NULL DEFAULT 0, note TEXT, "
+    "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+)
+legacy.execute(
+    "INSERT INTO vehicles (user_id, kenteken, merk, type, start_date, start_km, created_at) "
+    "VALUES (1, 'OLD-1', 'Merk', 'Model', '2020-01-01', 100, '2020-01-01T00:00:00')"
+)
+legacy.execute(
+    "INSERT INTO trips (user_id, vehicle_id, date, start_km, end_km, from_addr, to_addr, kind, created_at, updated_at) "
+    "VALUES (1, 1, '2020-01-02', 100, 120, 'Thuis', 'Werk', 'zakelijk', '2020-01-02T00:00:00', "
+    "'2020-01-02T00:00:00')"
+)
+legacy.commit()
+legacy.close()
+original_db_path = A.DB_PATH
+A.DB_PATH = legacy_path
+A.init_db()
+legacy = sqlite3.connect(legacy_path)
+existing = legacy.execute("SELECT username, name, email, mfa_enabled, auth_version FROM users").fetchone()
+existing_trip = legacy.execute("SELECT from_addr, to_addr, start_km, end_km FROM trips").fetchone()
+legacy.close()
+A.DB_PATH = original_db_path
+assert existing == ("old", "Existing", None, 0, 0)
+assert existing_trip == ("Thuis", "Werk", 100, 120)
+
+# Do not silently generate a replacement encryption key if MFA data already exists.
+missing_key_dir = tempfile.mkdtemp()
+missing_key_db = os.path.join(missing_key_dir, "ritten.db")
+missing_key_conn = sqlite3.connect(missing_key_db)
+missing_key_conn.execute("CREATE TABLE users (mfa_enabled INTEGER, mfa_secret TEXT)")
+missing_key_conn.execute("CREATE TABLE mfa_setup (secret_encrypted TEXT)")
+missing_key_conn.execute("INSERT INTO users (mfa_enabled) VALUES (1)")
+missing_key_conn.commit()
+missing_key_conn.close()
+original_data_dir, original_db_path = A.DATA_DIR, A.DB_PATH
+A.DATA_DIR, A.DB_PATH = missing_key_dir, missing_key_db
+try:
+    A._mfa_cipher()
+    raise AssertionError("MFA key loss must stop startup")
+except RuntimeError as error:
+    assert "MFA-sleutel ontbreekt" in str(error)
+finally:
+    A.DATA_DIR, A.DB_PATH = original_data_dir, original_db_path
+assert not os.path.exists(os.path.join(missing_key_dir, "mfa.key"))
+print("MFA OK; versie", A.VERSION)

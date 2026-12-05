@@ -4,10 +4,13 @@
 {% if driver %}<p class="muted">Gereden door {{ driver }}.</p>{% endif %}
 <form method="post" class="card form" id="tripform">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <div class="vehicle-date">
   <label>Auto
     <select name="vehicle_id" id="vehicle" class="fit">
       {% for v in vehicles %}
       <option value="{{ v.id }}" data-km="{{ last_km[v.id] if last_km else '' }}"
+        data-full="{{ v.kenteken }} – {{ v.merk }} {{ v.type }}{% if v.is_owner is defined and not v.is_owner %} ({{ v.owner_name }}){% endif %}{% if v.end_date %} (t/m {{ v.end_date|nl_date }}){% endif %}"
+        data-short="{{ v.merk }} {{ v.type }}"
         {% if t.vehicle_id|string == v.id|string %}selected{% endif %}>
         {{ v.kenteken }} – {{ v.merk }} {{ v.type }}{% if v.is_owner is defined and not v.is_owner %} ({{ v.owner_name }}){% endif %}{% if v.end_date %} (t/m {{ v.end_date|nl_date }}){% endif %}
       </option>
@@ -15,6 +18,7 @@
     </select>
   </label>
   <label>Datum <input type="date" name="date" value="{{ t.date }}" required></label>
+  </div>
 
   <div class="kinds">
     {% for k, label in KINDS.items() %}
@@ -37,6 +41,10 @@
     <div class="chips">
       {% for a in saved %}<button type="button" class="chip" data-target="{{ field }}_addr" data-addr="{{ a.address }}" data-label="{{ a.label }}">{{ a.label }}</button>{% endfor %}
     </div>
+    {% endif %}
+    {% if field == 'to' %}
+    <button type="button" class="btn small location-btn" id="use-location">Gebruik GPS-locatie</button>
+    <p class="muted" id="location-status" role="status" aria-live="polite" hidden></p>
     {% endif %}
     <button type="button" class="link save-toggle" data-for="{{ field }}">☆ Dit adres opslaan</button>
     <input class="save-label" name="save_{{ field }}_label" id="save_{{ field }}" placeholder="Naam, bijv. Werk of Klant Jansen" hidden>
@@ -77,6 +85,14 @@
     out.textContent = (s.value && e.value) ? (d > 0 ? d + ' km' : 'Eindstand moet hoger zijn dan beginstand') : '';
   }
   s.addEventListener('input', upd); e.addEventListener('input', upd); upd();
+  function syncVehicleLabels() {
+    const short = veh.clientWidth < 240;
+    Array.prototype.forEach.call(veh.options, function (option) {
+      option.textContent = short ? option.dataset.short : option.dataset.full;
+    });
+  }
+  syncVehicleLabels();
+  window.addEventListener('resize', syncVehicleLabels);
   // Gekozen opgeslagen adres: chip markeren en de naam in het opslaan-veld zetten.
   function pick(field, chip) {
     const lab = document.getElementById('save_' + field);
@@ -110,6 +126,35 @@
     pick(field, match());
   });
   checkSame();
+  const locationButton = document.getElementById('use-location');
+  if (locationButton) {
+    const locationStatus = document.getElementById('location-status');
+    locationButton.addEventListener('click', function () {
+      if (!navigator.geolocation) {
+        locationStatus.textContent = 'GPS is niet beschikbaar. Gebruik GPS in een ondersteunende browser via een beveiligde HTTPS-verbinding.';
+        return;
+      }
+      locationButton.disabled = true;
+      locationStatus.hidden = false;
+      locationStatus.textContent = 'Locatie ophalen…';
+      navigator.geolocation.getCurrentPosition(function (position) {
+        toInp.value = 'GPS: ' + position.coords.latitude.toFixed(6) + ', ' +
+          position.coords.longitude.toFixed(6);
+        pick('to', null);
+        checkSame();
+        locationStatus.textContent = 'GPS-coördinaten ingevuld. Je kunt het adres nog aanpassen.';
+        locationButton.disabled = false;
+      }, function (error) {
+        const messages = {
+          1: 'Geen toestemming voor locatie. Geef deze website toestemming om GPS te gebruiken.',
+          2: 'Je locatie kon niet worden bepaald. Probeer het opnieuw.',
+          3: 'Het ophalen van je locatie duurde te lang. Probeer het opnieuw.'
+        };
+        locationStatus.textContent = messages[error.code] || 'De locatie kon niet worden opgehaald.';
+        locationButton.disabled = false;
+      }, { enableHighAccuracy: true, timeout: 15000 });
+    });
+  }
   document.querySelectorAll('.save-toggle').forEach(function (b) {
     b.addEventListener('click', function () {
       const inp = document.getElementById('save_' + b.dataset.for);

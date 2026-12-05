@@ -4,16 +4,28 @@ Per auto: merk, type, kenteken en periode van terbeschikkingstelling.
 Per rit: datum, begin- en eindstand, vertrek- en aankomstadres, soort rit (zakelijk/woon-werk/prive),
 afwijkende route en prive-omrijkilometers.
 """
+import base64
+import hashlib
 import json
 import os
+import re
 import secrets
+import smtplib
 import sqlite3
+import ssl
+import time
 from datetime import date, datetime, timedelta
+from email.message import EmailMessage
 from functools import wraps
 from io import BytesIO
 
-from flask import (Flask, abort, flash, g, redirect, render_template, request,
+from cryptography.fernet import Fernet, InvalidToken
+import pyotp
+import qrcode
+from qrcode.image.svg import SvgPathImage
+from flask import (Flask, abort, flash, g, make_response, redirect, render_template, request,
                    send_file, session, url_for)
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from export import build_workbook
@@ -46,6 +58,7 @@ app.config.update(
     SESSION_COOKIE_SECURE=os.environ.get("SECURE_COOKIES", "0") == "1",
     PERMANENT_SESSION_LIFETIME=timedelta(days=90),
 )
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -55,7 +68,11 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     is_admin INTEGER NOT NULL DEFAULT 0,
     active INTEGER NOT NULL DEFAULT 1,
-    home_address TEXT
+    home_address TEXT,
+    email TEXT,
+    mfa_enabled INTEGER NOT NULL DEFAULT 0,
+    mfa_secret TEXT,
+    auth_version INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS vehicles (
     id INTEGER PRIMARY KEY,
@@ -107,6 +124,33 @@ CREATE TABLE IF NOT EXISTS trip_history (
     old_data TEXT,
     new_data TEXT
 );
+CREATE TABLE IF NOT EXISTS mfa_setup (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    secret_encrypted TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mfa_recovery_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (user_id, code_hash)
+);
+CREATE TABLE IF NOT EXISTS mfa_login_limits (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT
+);
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_invitations (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -130,12 +174,222 @@ def close_db(_exc):
 def init_db():
     conn = sqlite3.connect(DB_PATH)
     conn.executescript(SCHEMA)
+    user_columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+    migrations = {
+        "email": "TEXT",
+        "mfa_enabled": "INTEGER NOT NULL DEFAULT 0",
+        "mfa_secret": "TEXT",
+        "auth_version": "INTEGER NOT NULL DEFAULT 0",
+    }
+    for column, declaration in migrations.items():
+        if column not in user_columns:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {column} {declaration}")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.commit()
     conn.close()
 
 
 init_db()
+
+
+def _mfa_cipher():
+    path = os.path.join(DATA_DIR, "mfa.key")
+    if not os.path.exists(path):
+        conn = sqlite3.connect(DB_PATH)
+        needs_existing_key = conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE mfa_enabled=1) "
+            "OR EXISTS(SELECT 1 FROM mfa_setup)"
+        ).fetchone()[0]
+        conn.close()
+        if needs_existing_key:
+            raise RuntimeError("MFA-sleutel ontbreekt; herstel data/mfa.key vanuit de back-up.")
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        with open(path, "rb") as key_file:
+            key = key_file.read()
+    else:
+        key = Fernet.generate_key()
+        with os.fdopen(fd, "wb") as key_file:
+            key_file.write(key)
+            key_file.flush()
+            os.fsync(key_file.fileno())
+    cipher = Fernet(key)
+    conn = sqlite3.connect(DB_PATH)
+    encrypted_secrets = conn.execute(
+        "SELECT mfa_secret FROM users WHERE mfa_enabled=1 "
+        "UNION ALL SELECT secret_encrypted FROM mfa_setup"
+    ).fetchall()
+    conn.close()
+    for (encrypted,) in encrypted_secrets:
+        if not encrypted:
+            raise RuntimeError("Een MFA-sleutel ontbreekt in de database.")
+        try:
+            cipher.decrypt(encrypted.encode())
+        except InvalidToken as error:
+            raise RuntimeError("MFA-sleutel komt niet overeen met de gegevens in de database.") from error
+    return cipher
+
+
+MFA_CIPHER = _mfa_cipher()
+
+
+def encrypt_mfa_secret(secret):
+    return MFA_CIPHER.encrypt(secret.encode()).decode()
+
+
+def decrypt_mfa_secret(encrypted):
+    try:
+        return MFA_CIPHER.decrypt(encrypted.encode()).decode()
+    except InvalidToken as error:
+        raise RuntimeError("MFA-sleutel komt niet overeen met de gegevens in de database.") from error
+
+
+def smtp_settings():
+    settings = {row["key"]: row["value"] for row in db().execute("SELECT key, value FROM app_settings")}
+    encrypted_password = settings.get("smtp_password")
+    return {
+        "host": settings.get("smtp_host", ""),
+        "port": settings.get("smtp_port", "587"),
+        "security": settings.get("smtp_security", "starttls"),
+        "username": settings.get("smtp_username", ""),
+        "password": decrypt_mfa_secret(encrypted_password) if encrypted_password else "",
+        "sender": settings.get("smtp_sender", ""),
+    }
+
+
+def smtp_is_configured(settings):
+    return bool(settings["host"] and settings["sender"])
+
+
+def send_invitation_email(settings, recipient, name, activation_url):
+    message = EmailMessage()
+    message["Subject"] = "Uitnodiging voor Ritten"
+    message["From"] = f"Ritten <{settings['sender']}>"
+    message["To"] = recipient
+    message.set_content(
+        f"Hallo {name},\n\n"
+        "Je bent uitgenodigd voor Ritten. Stel via de link hieronder binnen 24 uur je wachtwoord in:\n\n"
+        f"{activation_url}\n\n"
+        "Heb je deze uitnodiging niet verwacht, verwijder deze e-mail dan.\n"
+    )
+    timeout = 15
+    if settings["security"] == "ssl":
+        with smtplib.SMTP_SSL(
+            settings["host"], int(settings["port"]), timeout=timeout, context=ssl.create_default_context()
+        ) as server:
+            if settings["username"]:
+                server.login(settings["username"], settings["password"])
+            server.send_message(message)
+        return
+    with smtplib.SMTP(settings["host"], int(settings["port"]), timeout=timeout) as server:
+        if settings["security"] == "starttls":
+            server.starttls(context=ssl.create_default_context())
+        if settings["username"]:
+            server.login(settings["username"], settings["password"])
+        server.send_message(message)
+
+
+def create_invitation(user_id):
+    token = secrets.token_urlsafe(32)
+    created = datetime.now()
+    db().execute(
+        "INSERT INTO user_invitations (user_id, token_hash, expires_at, created_at) VALUES (?,?,?,?) "
+        "ON CONFLICT(user_id) DO UPDATE SET token_hash=excluded.token_hash, "
+        "expires_at=excluded.expires_at, created_at=excluded.created_at",
+        (user_id, hashlib.sha256(token.encode()).hexdigest(),
+         (created + timedelta(hours=24)).isoformat(timespec="seconds"), created.isoformat(timespec="seconds")),
+    )
+    return token
+
+
+def find_invitation(token):
+    if not token or len(token) > 128:
+        return None
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    return db().execute(
+        "SELECT i.*, u.email, u.name, u.is_admin FROM user_invitations i "
+        "JOIN users u ON u.id=i.user_id WHERE i.token_hash=? AND u.active=0",
+        (token_hash,),
+    ).fetchone()
+
+
+def make_recovery_codes():
+    codes = [secrets.token_hex(8).upper() for _ in range(10)]
+    return codes, [hashlib.sha256(code.encode()).hexdigest() for code in codes]
+
+
+def verify_mfa_code(user_id, secret, submitted):
+    code = submitted.strip()
+    if re.fullmatch(r"\d{6}", code) and pyotp.TOTP(secret).verify(code, valid_window=1):
+        return True
+    normalized = re.sub(r"[^A-F0-9]", "", code.upper())
+    if len(normalized) != 16:
+        return False
+    code_hash = hashlib.sha256(normalized.encode()).hexdigest()
+    deleted = db().execute(
+        "DELETE FROM mfa_recovery_codes WHERE user_id=? AND code_hash=?", (user_id, code_hash)
+    )
+    return deleted.rowcount == 1
+
+
+def safe_next(value):
+    return value if value.startswith("/") and not value.startswith("//") else url_for("index")
+
+
+def render_account(recovery_codes=None):
+    user = current_user()
+    setup_secret = None
+    setup_qr = None
+    if not user["mfa_enabled"]:
+        pending = db().execute("SELECT * FROM mfa_setup WHERE user_id=?", (user["id"],)).fetchone()
+        if pending:
+            created = datetime.fromisoformat(pending["created_at"])
+            if datetime.now() - created > timedelta(minutes=15):
+                db().execute("DELETE FROM mfa_setup WHERE user_id=?", (user["id"],))
+                db().commit()
+            else:
+                setup_secret = decrypt_mfa_secret(pending["secret_encrypted"])
+                provisioning_uri = pyotp.TOTP(setup_secret).provisioning_uri(
+                    name=user["username"], issuer_name="Ritten"
+                )
+                qr = qrcode.QRCode(box_size=6, border=4)
+                qr.add_data(provisioning_uri)
+                qr.make(fit=True)
+                qr_svg = qr.make_image(image_factory=SvgPathImage).to_string()
+                setup_qr = "data:image/svg+xml;base64," + base64.b64encode(qr_svg).decode("ascii")
+    response = make_response(render_template(
+        "account.html", mfa_setup_secret=setup_secret, mfa_setup_qr=setup_qr,
+        recovery_codes=recovery_codes
+    ))
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def record_mfa_failure(user_id):
+    lock_time = (datetime.now() + timedelta(minutes=5)).isoformat(timespec="seconds")
+    db().execute(
+        "INSERT INTO mfa_login_limits (user_id, failed_attempts, locked_until) VALUES (?,1,NULL) "
+        "ON CONFLICT(user_id) DO UPDATE SET failed_attempts=mfa_login_limits.failed_attempts+1, "
+        "locked_until=CASE WHEN mfa_login_limits.failed_attempts+1>=5 THEN ? ELSE NULL END",
+        (user_id, lock_time),
+    )
+    failures = db().execute(
+        "SELECT failed_attempts FROM mfa_login_limits WHERE user_id=?", (user_id,)
+    ).fetchone()["failed_attempts"]
+    db().commit()
+    return failures >= 5
+
+
+def mfa_login_locked(user_id):
+    row = db().execute("SELECT * FROM mfa_login_limits WHERE user_id=?", (user_id,)).fetchone()
+    if not row or not row["locked_until"]:
+        return False
+    if datetime.fromisoformat(row["locked_until"]) > datetime.now():
+        return True
+    db().execute("DELETE FROM mfa_login_limits WHERE user_id=?", (user_id,))
+    db().commit()
+    return False
 
 
 def now():
@@ -166,7 +420,15 @@ def current_user():
     if not uid:
         return None
     if "user" not in g:
-        g.user = db().execute("SELECT * FROM users WHERE id=? AND active=1", (uid,)).fetchone()
+        user = db().execute("SELECT * FROM users WHERE id=? AND active=1", (uid,)).fetchone()
+        session_version = session.get("auth_version")
+        legacy_session = (
+            user and session_version is None and not user["mfa_enabled"] and user["auth_version"] == 0
+        )
+        if user and not legacy_session and session_version != user["auth_version"]:
+            session.clear()
+            user = None
+        g.user = user
     return g.user
 
 
@@ -248,18 +510,104 @@ def login():
         row = db().execute("SELECT * FROM users WHERE username=? AND active=1", (username,)).fetchone()
         if row and check_password_hash(row["password_hash"], request.form.get("password", "")):
             session.clear()
+            if row["mfa_enabled"]:
+                session["mfa_pending_uid"] = row["id"]
+                session["mfa_started"] = time.time()
+                session["mfa_next"] = safe_next(request.args.get("next", ""))
+                return redirect(url_for("mfa_verify"))
             session.permanent = True
             session["uid"] = row["id"]
-            nxt = request.args.get("next", "")
-            return redirect(nxt if nxt.startswith("/") and not nxt.startswith("//") else url_for("index"))
+            session["auth_version"] = row["auth_version"]
+            return redirect(safe_next(request.args.get("next", "")))
         flash("Onjuiste gebruikersnaam of wachtwoord.", "error")
     return render_template("login.html")
+
+
+@app.route("/mfa/verify", methods=["GET", "POST"])
+def mfa_verify():
+    pending_uid = session.get("mfa_pending_uid")
+    try:
+        started = float(session.get("mfa_started", 0))
+    except (TypeError, ValueError):
+        started = 0
+    if not pending_uid or not started:
+        return redirect(url_for("login"))
+    if time.time() - started > 300:
+        session.clear()
+        flash("De MFA-aanmelding is verlopen. Log opnieuw in.", "error")
+        return redirect(url_for("login"))
+    user = db().execute("SELECT * FROM users WHERE id=? AND active=1", (pending_uid,)).fetchone()
+    if not user or not user["mfa_enabled"]:
+        session.clear()
+        return redirect(url_for("login"))
+
+    locked = mfa_login_locked(user["id"])
+    if request.method == "POST":
+        if locked:
+            flash("Te veel onjuiste codes. Probeer het over vijf minuten opnieuw.", "error")
+            return _render_mfa_verify(locked=True, status=429)
+        secret = decrypt_mfa_secret(user["mfa_secret"])
+        if verify_mfa_code(user["id"], secret, request.form.get("code", "")):
+            db().execute("DELETE FROM mfa_login_limits WHERE user_id=?", (user["id"],))
+            db().commit()
+            next_url = session.get("mfa_next", url_for("index"))
+            session.clear()
+            session.permanent = True
+            session["uid"] = user["id"]
+            session["auth_version"] = user["auth_version"]
+            return redirect(next_url)
+        locked = record_mfa_failure(user["id"])
+        flash(
+            "Te veel onjuiste codes. Probeer het over vijf minuten opnieuw."
+            if locked else "De verificatiecode klopt niet.",
+            "error",
+        )
+    return _render_mfa_verify(locked=locked)
+
+
+def _render_mfa_verify(locked=False, status=200):
+    response = make_response(render_template("mfa_verify.html", locked=locked), status)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.route("/logout", methods=["POST"])
 def logout():
     session.clear()
     return redirect(url_for("login"))
+
+
+@app.route("/uitnodiging/<token>", methods=["GET", "POST"])
+def accept_invitation(token):
+    invitation = find_invitation(token)
+    if not invitation:
+        response = make_response(render_template("invite.html", invitation=None), 410)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    expires_at = datetime.fromisoformat(invitation["expires_at"])
+    if expires_at <= datetime.now():
+        response = make_response(render_template("invite.html", invitation=None, expired=True), 410)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    if request.method == "POST":
+        password = request.form.get("password", "")
+        confirm = request.form.get("confirm_password", "")
+        if len(password) < 8:
+            flash("Wachtwoord moet minimaal 8 tekens zijn.", "error")
+        elif password != confirm:
+            flash("De wachtwoorden zijn niet gelijk.", "error")
+        else:
+            db().execute(
+                "UPDATE users SET password_hash=?, active=1 WHERE id=? AND active=0",
+                (generate_password_hash(password), invitation["user_id"]),
+            )
+            db().execute("DELETE FROM user_invitations WHERE user_id=?", (invitation["user_id"],))
+            db().commit()
+            flash("Account geactiveerd. Je kunt nu inloggen.", "ok")
+            return redirect(url_for("login"))
+    response = make_response(render_template("invite.html", invitation=invitation, expired=False))
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.route("/account", methods=["GET", "POST"])
@@ -277,11 +625,106 @@ def account():
             if len(new) < 8:
                 flash("Nieuw wachtwoord moet minimaal 8 tekens zijn.", "error")
                 return redirect(url_for("account"))
-            db().execute("UPDATE users SET password_hash=? WHERE id=?", (generate_password_hash(new), u["id"]))
+            db().execute(
+                "UPDATE users SET password_hash=?, auth_version=auth_version+1 WHERE id=?",
+                (generate_password_hash(new), u["id"]),
+            )
+            session["auth_version"] = u["auth_version"] + 1
         db().commit()
         flash("Opgeslagen.", "ok")
         return redirect(url_for("account"))
-    return render_template("account.html")
+    return render_account()
+
+
+@app.route("/account/mfa", methods=["POST"])
+@login_required
+def account_mfa():
+    user = current_user()
+    action = request.form.get("action")
+    password = request.form.get("password", "")
+
+    if action == "start":
+        if user["mfa_enabled"]:
+            flash("MFA is al ingeschakeld.", "error")
+        elif not check_password_hash(user["password_hash"], password):
+            flash("Huidig wachtwoord klopt niet.", "error")
+        else:
+            secret = pyotp.random_base32()
+            db().execute(
+                "INSERT OR REPLACE INTO mfa_setup (user_id, secret_encrypted, created_at) VALUES (?,?,?)",
+                (user["id"], encrypt_mfa_secret(secret), now()),
+            )
+            db().commit()
+            flash("Voer de code uit je authenticator-app in om MFA te activeren.", "ok")
+
+    elif action == "enable":
+        pending = db().execute("SELECT * FROM mfa_setup WHERE user_id=?", (user["id"],)).fetchone()
+        if not pending or datetime.now() - datetime.fromisoformat(pending["created_at"]) > timedelta(minutes=15):
+            db().execute("DELETE FROM mfa_setup WHERE user_id=?", (user["id"],))
+            db().commit()
+            flash("De MFA-instelling is verlopen. Begin opnieuw.", "error")
+        else:
+            secret = decrypt_mfa_secret(pending["secret_encrypted"])
+            code = request.form.get("code", "").strip()
+            if not re.fullmatch(r"\d{6}", code) or not pyotp.TOTP(secret).verify(code, valid_window=1):
+                flash("De verificatiecode klopt niet. Probeer het opnieuw.", "error")
+            else:
+                codes, hashes = make_recovery_codes()
+                db().execute(
+                    "UPDATE users SET mfa_enabled=1, mfa_secret=?, auth_version=auth_version+1 WHERE id=?",
+                    (encrypt_mfa_secret(secret), user["id"]),
+                )
+                db().execute("DELETE FROM mfa_setup WHERE user_id=?", (user["id"],))
+                db().execute("DELETE FROM mfa_recovery_codes WHERE user_id=?", (user["id"],))
+                db().executemany(
+                    "INSERT INTO mfa_recovery_codes (user_id, code_hash, created_at) VALUES (?,?,?)",
+                    [(user["id"], code_hash, now()) for code_hash in hashes],
+                )
+                db().commit()
+                session["auth_version"] = user["auth_version"] + 1
+                g.user = db().execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
+                flash("MFA is ingeschakeld. Bewaar de herstelcodes veilig.", "ok")
+                return render_account(recovery_codes=codes)
+
+    elif action in ("disable", "regenerate"):
+        if not user["mfa_enabled"]:
+            flash("MFA is niet ingeschakeld.", "error")
+        elif not check_password_hash(user["password_hash"], password):
+            flash("Huidig wachtwoord klopt niet.", "error")
+        elif not verify_mfa_code(user["id"], decrypt_mfa_secret(user["mfa_secret"]),
+                                 request.form.get("code", "")):
+            flash("De authenticator- of herstelcode klopt niet.", "error")
+        elif action == "disable":
+            db().execute(
+                "UPDATE users SET mfa_enabled=0, mfa_secret=NULL, auth_version=auth_version+1 WHERE id=?",
+                (user["id"],),
+            )
+            db().execute("DELETE FROM mfa_recovery_codes WHERE user_id=?", (user["id"],))
+            db().execute("DELETE FROM mfa_setup WHERE user_id=?", (user["id"],))
+            db().execute("DELETE FROM mfa_login_limits WHERE user_id=?", (user["id"],))
+            db().commit()
+            session["auth_version"] = user["auth_version"] + 1
+            g.user = db().execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
+            flash("MFA is uitgeschakeld.", "ok")
+        else:
+            codes, hashes = make_recovery_codes()
+            db().execute("DELETE FROM mfa_recovery_codes WHERE user_id=?", (user["id"],))
+            db().executemany(
+                "INSERT INTO mfa_recovery_codes (user_id, code_hash, created_at) VALUES (?,?,?)",
+                [(user["id"], code_hash, now()) for code_hash in hashes],
+            )
+            db().commit()
+            flash("De oude herstelcodes zijn ongeldig. Bewaar deze nieuwe codes veilig.", "ok")
+            return render_account(recovery_codes=codes)
+
+    elif action == "cancel":
+        db().execute("DELETE FROM mfa_setup WHERE user_id=?", (user["id"],))
+        db().commit()
+        flash("MFA-instelling geannuleerd.", "ok")
+    else:
+        abort(400, "Onbekende MFA-actie.")
+
+    return redirect(url_for("account") + "#mfa")
 
 
 # ---------------------------------------------------------------- vehicles
@@ -695,6 +1138,73 @@ def trip_delete(tid):
     return redirect(url_for("index", jaar=trip["date"][:4]))
 
 
+def valid_email(value):
+    return bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value))
+
+
+def save_smtp_settings(form):
+    host = form.get("smtp_host", "").strip()
+    sender = form.get("smtp_sender", "").strip().lower()
+    username = form.get("smtp_username", "").strip()
+    password = form.get("smtp_password", "")
+    security = form.get("smtp_security", "starttls")
+    port_text = form.get("smtp_port", "587").strip()
+    current = smtp_settings()
+
+    if not host and not sender:
+        db().execute("DELETE FROM app_settings WHERE key LIKE 'smtp_%'")
+        db().commit()
+        return None
+    if not host or not sender or not valid_email(sender):
+        return "Vul een SMTP-server en een geldig afzenderadres in."
+    try:
+        port = int(port_text)
+    except ValueError:
+        return "De SMTP-poort moet een getal tussen 1 en 65535 zijn."
+    if not 1 <= port <= 65535:
+        return "De SMTP-poort moet een getal tussen 1 en 65535 zijn."
+    if security not in ("starttls", "ssl", "none"):
+        return "Kies STARTTLS, SSL/TLS of geen versleuteling."
+    clear_password = bool(form.get("clear_smtp_password"))
+    if clear_password and password:
+        return "Kies óf een nieuw SMTP-wachtwoord óf wis het opgeslagen wachtwoord."
+    if username and not (password or (current["password"] and not clear_password)):
+        return "Vul het SMTP-wachtwoord in of wis de SMTP-gebruikersnaam."
+    if password and not username:
+        return "Vul ook de SMTP-gebruikersnaam in voor dit wachtwoord."
+    if security == "none" and username:
+        return "SMTP-authenticatie vereist STARTTLS of SSL/TLS."
+
+    values = {
+        "smtp_host": host,
+        "smtp_port": str(port),
+        "smtp_security": security,
+        "smtp_username": username,
+        "smtp_sender": sender,
+    }
+    if password:
+        values["smtp_password"] = encrypt_mfa_secret(password)
+    elif clear_password:
+        db().execute("DELETE FROM app_settings WHERE key='smtp_password'")
+    for key, value in values.items():
+        db().execute(
+            "INSERT INTO app_settings (key, value) VALUES (?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+    db().commit()
+    return None
+
+
+def mail_invitation(user_id, recipient, name):
+    settings = smtp_settings()
+    if not smtp_is_configured(settings):
+        raise ValueError("Configureer eerst de SMTP-server en het afzenderadres in Beheer.")
+    token = create_invitation(user_id)
+    activation_url = url_for("accept_invitation", token=token, _external=True)
+    send_invitation_email(settings, recipient, name, activation_url)
+
+
 # ---------------------------------------------------------------- export
 
 @app.route("/export")
@@ -742,19 +1252,58 @@ def export():
 def admin():
     if request.method == "POST":
         action = request.form.get("action")
-        if action == "create":
-            username = request.form.get("username", "").strip().lower()
-            name = request.form.get("name", "").strip()
-            password = request.form.get("password", "")
-            if not username or not name or len(password) < 8:
-                flash("Vul alles in; wachtwoord minimaal 8 tekens.", "error")
-            elif db().execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
-                flash("Die gebruikersnaam bestaat al.", "error")
+        if action == "save_smtp":
+            error = save_smtp_settings(request.form)
+            if error:
+                flash(error, "error")
             else:
-                db().execute("INSERT INTO users (username, name, password_hash, is_admin) VALUES (?,?,?,?)",
-                             (username, name, generate_password_hash(password),
-                              1 if request.form.get("is_admin") else 0))
-                flash(f"Gebruiker {username} aangemaakt.", "ok")
+                flash("SMTP-instellingen opgeslagen.", "ok")
+            return redirect(url_for("admin") + "#email")
+        if action == "create":
+            email = request.form.get("email", "").strip().lower()
+            name = request.form.get("name", "").strip()
+            settings = smtp_settings()
+            if not name or not valid_email(email):
+                flash("Vul een naam en geldig e-mailadres in.", "error")
+            elif not smtp_is_configured(settings):
+                flash("Stel eerst de SMTP-server en het afzenderadres in bij E-mail.", "error")
+            elif db().execute("SELECT 1 FROM users WHERE username=? OR email=?", (email, email)).fetchone():
+                flash("Er bestaat al een gebruiker met dit e-mailadres.", "error")
+            else:
+                cursor = db().execute(
+                    "INSERT INTO users (username, email, name, password_hash, is_admin, active) "
+                    "VALUES (?,?,?,?,?,0)",
+                    (email, email, name, generate_password_hash(secrets.token_urlsafe(32)),
+                     1 if request.form.get("is_admin") else 0),
+                )
+                try:
+                    mail_invitation(cursor.lastrowid, email, name)
+                    db().commit()
+                    flash(f"Uitnodiging verstuurd naar {email}.", "ok")
+                except (OSError, smtplib.SMTPException, ValueError):
+                    db().rollback()
+                    app.logger.exception("Kon de gebruikersuitnodiging niet versturen.")
+                    flash("Uitnodiging versturen is mislukt. Controleer de SMTP-instellingen en serverlog.", "error")
+            return redirect(url_for("admin"))
+        if action == "resend_invite":
+            uid = request.form.get("uid", type=int)
+            invite_user = db().execute(
+                "SELECT id, name, email FROM users WHERE id=? AND active=0 AND email IS NOT NULL", (uid,)
+            ).fetchone()
+            if not invite_user:
+                flash("Deze gebruiker heeft geen openstaande uitnodiging.", "error")
+            elif not smtp_is_configured(smtp_settings()):
+                flash("Stel eerst de SMTP-server en het afzenderadres in bij E-mail.", "error")
+            else:
+                try:
+                    mail_invitation(invite_user["id"], invite_user["email"], invite_user["name"])
+                    db().commit()
+                    flash(f"Uitnodiging opnieuw verstuurd naar {invite_user['email']}.", "ok")
+                except (OSError, smtplib.SMTPException, ValueError):
+                    db().rollback()
+                    app.logger.exception("Kon de gebruikersuitnodiging niet opnieuw versturen.")
+                    flash("Uitnodiging versturen is mislukt. Controleer de SMTP-instellingen en serverlog.", "error")
+            return redirect(url_for("admin"))
         else:
             uid = request.form.get("uid", type=int)
             if uid == current_user()["id"] and action in ("toggle", "toggle_admin"):
@@ -764,7 +1313,10 @@ def admin():
                 if len(pw) < 8:
                     flash("Wachtwoord minimaal 8 tekens.", "error")
                 else:
-                    db().execute("UPDATE users SET password_hash=? WHERE id=?", (generate_password_hash(pw), uid))
+                    db().execute(
+                        "UPDATE users SET password_hash=?, auth_version=auth_version+1 WHERE id=?",
+                        (generate_password_hash(pw), uid),
+                    )
                     flash("Wachtwoord gewijzigd.", "ok")
             elif action == "toggle":
                 db().execute("UPDATE users SET active=1-active WHERE id=?", (uid,))
@@ -773,12 +1325,21 @@ def admin():
         db().commit()
         return redirect(url_for("admin"))
     users = db().execute(
-        "SELECT u.*, (SELECT COUNT(*) FROM trips t WHERE t.user_id=u.id) n FROM users u ORDER BY u.name").fetchall()
+        "SELECT u.*, (SELECT COUNT(*) FROM trips t WHERE t.user_id=u.id) n, "
+        "(SELECT expires_at FROM user_invitations i WHERE i.user_id=u.id) invite_expires "
+        "FROM users u ORDER BY u.name").fetchall()
     all_vehicles = db().execute(
         "SELECT v.*, o.name AS owner_name, (SELECT group_concat(u.name, ', ') FROM vehicle_drivers d "
         "JOIN users u ON u.id=d.user_id WHERE d.vehicle_id=v.id) AS drivers "
         "FROM vehicles v JOIN users o ON o.id=v.user_id ORDER BY v.end_date IS NOT NULL, v.kenteken").fetchall()
-    return render_template("admin.html", users=users, year=date.today().year, vehicles=all_vehicles)
+    settings = smtp_settings()
+    mail_settings = {key: value for key, value in settings.items() if key != "password"}
+    mail_settings["password_set"] = bool(settings["password"])
+    mail_settings["configured"] = smtp_is_configured(settings)
+    return render_template(
+        "admin.html", users=users, year=date.today().year, vehicles=all_vehicles,
+        mail_settings=mail_settings,
+    )
 
 
 @app.route("/manifest.webmanifest")

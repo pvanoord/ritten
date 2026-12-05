@@ -11,10 +11,73 @@
   <label>Nieuw wachtwoord <input type="password" name="new_password" minlength="8" autocomplete="new-password"></label>
   <button class="btn primary" type="submit">Opslaan</button>
 </form>
+<section class="card form" id="mfa">
+  <h2>Tweestapsverificatie (MFA)</h2>
+  {% if user.mfa_enabled %}
+  <p class="flash ok">MFA is ingeschakeld voor je account.</p>
+  {% if recovery_codes %}
+  <div class="flash warn">
+    <b>Bewaar deze herstelcodes nu.</b>
+    <p>Elke code werkt één keer als je geen toegang hebt tot je authenticator-app. Ze worden hierna niet opnieuw getoond.</p>
+    <ul class="recovery-codes">
+      {% for code in recovery_codes %}<li><code class="recovery-code">{{ code }}</code></li>{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+  <form method="post" action="{{ url_for('account_mfa') }}">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="regenerate">
+    <h3>Herstelcodes vernieuwen</h3>
+    <p class="muted">De huidige codes worden ongeldig. Je ontvangt een nieuwe set.</p>
+    <label>Huidig wachtwoord <input type="password" name="password" autocomplete="current-password" required></label>
+    <label>Authenticator of herstelcode <input class="mfa-code" name="code" autocomplete="one-time-code" required></label>
+    <button class="btn" type="submit">Nieuwe herstelcodes maken</button>
+  </form>
+  <form method="post" action="{{ url_for('account_mfa') }}">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="disable">
+    <h3>MFA uitschakelen</h3>
+    <label>Huidig wachtwoord <input type="password" name="password" autocomplete="current-password" required></label>
+    <label>Authenticator of herstelcode <input class="mfa-code" name="code" autocomplete="one-time-code" required></label>
+    <button class="btn danger" type="submit">MFA uitschakelen</button>
+  </form>
+  {% elif mfa_setup_secret %}
+  <p>Scan deze QR-code met je authenticator-app. Werkt scannen niet, voer de sleutel dan handmatig in. Kies tijdgebaseerde verificatie (TOTP).</p>
+  <p>Account: <b>{{ user.username }}</b> · Uitgever: <b>Ritten</b></p>
+  <img class="mfa-qr" src="{{ mfa_setup_qr }}" alt="QR-code voor MFA instellen">
+  <p class="muted">De QR-code bevat je geheime MFA-sleutel. Deel deze niet met anderen.</p>
+  <p class="mfa-secret"><code>{{ mfa_setup_secret }}</code></p>
+  <div class="mfa-setup-actions">
+    <form method="post" action="{{ url_for('account_mfa') }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="enable">
+      <label>6-cijferige code uit je authenticator-app
+        <input class="mfa-code-short" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus>
+      </label>
+      <button class="btn primary" type="submit">MFA activeren</button>
+    </form>
+    <form method="post" action="{{ url_for('account_mfa') }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="cancel">
+      <button class="btn" type="submit">Instellen annuleren</button>
+    </form>
+  </div>
+  {% else %}
+  <p>Met MFA heb je naast je wachtwoord een code uit een authenticator-app nodig bij het inloggen. Het instellen is optioneel, maar aanbevolen.</p>
+  <form method="post" action="{{ url_for('account_mfa') }}">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="start">
+    <label>Bevestig je huidige wachtwoord
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <button class="btn primary" type="submit">MFA instellen</button>
+  </form>
+  {% endif %}
+</section>
 <div class="card form">
   <h2>Weergave</h2>
   <label>Thema <small>(geldt voor dit apparaat)</small>
-    <select id="theme">
+    <select id="theme" class="fit">
       <option value="light">Licht</option>
       <option value="dark">Donker</option>
       <option value="auto">Automatisch (volgt systeem)</option>
@@ -26,6 +89,7 @@
   sel.value = document.documentElement.dataset.theme;
   sel.addEventListener('change', function () {
     localStorage.setItem('theme', sel.value); document.documentElement.dataset.theme = sel.value;
+    window.updateThemeColor();
   });
 })();
 </script>

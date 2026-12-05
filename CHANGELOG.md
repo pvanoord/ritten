@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2 – 2026-12-05
+
+- Optionele MFA met authenticator-app (TOTP), eenmalige herstelcodes en herinnering voor accounts die MFA nog niet hebben ingesteld
+- Bestaande databases worden automatisch uitgebreid zonder bestaande gebruikers- of ritgegevens te verwijderen
+- Uitnodigingen voor nieuwe gebruikers via configureerbare SMTP met eenmalige activatielink
+- Wachtwoordvelden zijn maximaal 25 tekens breed
+
 ## 0.1.2 – 2026-12-01
 
 - Keuzemenu voor de auto en datumvelden zijn niet breder dan hun inhoud
