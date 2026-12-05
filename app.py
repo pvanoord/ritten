@@ -248,10 +248,11 @@ def decrypt_mfa_secret(encrypted):
 def smtp_settings():
     settings = {row["key"]: row["value"] for row in db().execute("SELECT key, value FROM app_settings")}
     encrypted_password = settings.get("smtp_password")
+    host = settings.get("smtp_host", "").strip()
     return {
-        "host": settings.get("smtp_host", ""),
-        "port": settings.get("smtp_port", "587"),
-        "security": settings.get("smtp_security", "starttls"),
+        "host": host,
+        "port": settings.get("smtp_port", "587" if host else "25"),
+        "security": settings.get("smtp_security", "starttls" if host else "none"),
         "username": settings.get("smtp_username", ""),
         "password": decrypt_mfa_secret(encrypted_password) if encrypted_password else "",
         "sender": settings.get("smtp_sender", ""),
@@ -259,7 +260,7 @@ def smtp_settings():
 
 
 def smtp_is_configured(settings):
-    return bool(settings["host"] and settings["sender"])
+    return bool(settings["sender"])
 
 
 def send_invitation_email(settings, recipient, name, activation_url):
@@ -274,15 +275,16 @@ def send_invitation_email(settings, recipient, name, activation_url):
         "Heb je deze uitnodiging niet verwacht, verwijder deze e-mail dan.\n"
     )
     timeout = 15
+    host = settings["host"] or "localhost"
     if settings["security"] == "ssl":
         with smtplib.SMTP_SSL(
-            settings["host"], int(settings["port"]), timeout=timeout, context=ssl.create_default_context()
+            host, int(settings["port"]), timeout=timeout, context=ssl.create_default_context()
         ) as server:
             if settings["username"]:
                 server.login(settings["username"], settings["password"])
             server.send_message(message)
         return
-    with smtplib.SMTP(settings["host"], int(settings["port"]), timeout=timeout) as server:
+    with smtplib.SMTP(host, int(settings["port"]), timeout=timeout) as server:
         if settings["security"] == "starttls":
             server.starttls(context=ssl.create_default_context())
         if settings["username"]:
@@ -1147,16 +1149,16 @@ def save_smtp_settings(form):
     sender = form.get("smtp_sender", "").strip().lower()
     username = form.get("smtp_username", "").strip()
     password = form.get("smtp_password", "")
-    security = form.get("smtp_security", "starttls")
-    port_text = form.get("smtp_port", "587").strip()
+    security = form.get("smtp_security", "starttls" if host else "none")
+    port_text = form.get("smtp_port", "587" if host else "25").strip()
     current = smtp_settings()
 
     if not host and not sender:
         db().execute("DELETE FROM app_settings WHERE key LIKE 'smtp_%'")
         db().commit()
         return None
-    if not host or not sender or not valid_email(sender):
-        return "Vul een SMTP-server en een geldig afzenderadres in."
+    if not sender or not valid_email(sender):
+        return "Vul een geldig afzenderadres in."
     try:
         port = int(port_text)
     except ValueError:
@@ -1199,7 +1201,7 @@ def save_smtp_settings(form):
 def mail_invitation(user_id, recipient, name):
     settings = smtp_settings()
     if not smtp_is_configured(settings):
-        raise ValueError("Configureer eerst de SMTP-server en het afzenderadres in Beheer.")
+        raise ValueError("Configureer eerst een geldig afzenderadres in Beheer.")
     token = create_invitation(user_id)
     activation_url = url_for("accept_invitation", token=token, _external=True)
     send_invitation_email(settings, recipient, name, activation_url)
@@ -1260,30 +1262,24 @@ def admin():
                 flash("SMTP-instellingen opgeslagen.", "ok")
             return redirect(url_for("admin") + "#email")
         if action == "create":
-            email = request.form.get("email", "").strip().lower()
+            username = request.form.get("username", "").strip().lower()
             name = request.form.get("name", "").strip()
-            settings = smtp_settings()
-            if not name or not valid_email(email):
-                flash("Vul een naam en geldig e-mailadres in.", "error")
-            elif not smtp_is_configured(settings):
-                flash("Stel eerst de SMTP-server en het afzenderadres in bij E-mail.", "error")
-            elif db().execute("SELECT 1 FROM users WHERE username=? OR email=?", (email, email)).fetchone():
-                flash("Er bestaat al een gebruiker met dit e-mailadres.", "error")
+            password = request.form.get("password", "")
+            if not name or not username:
+                flash("Vul een naam en gebruikersnaam in.", "error")
+            elif len(password) < 8:
+                flash("Wachtwoord moet minimaal 8 tekens zijn.", "error")
+            elif db().execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+                flash("Deze gebruikersnaam bestaat al.", "error")
             else:
-                cursor = db().execute(
-                    "INSERT INTO users (username, email, name, password_hash, is_admin, active) "
-                    "VALUES (?,?,?,?,?,0)",
-                    (email, email, name, generate_password_hash(secrets.token_urlsafe(32)),
+                db().execute(
+                    "INSERT INTO users (username, name, password_hash, is_admin, active) "
+                    "VALUES (?,?,?,?,1)",
+                    (username, name, generate_password_hash(password),
                      1 if request.form.get("is_admin") else 0),
                 )
-                try:
-                    mail_invitation(cursor.lastrowid, email, name)
-                    db().commit()
-                    flash(f"Uitnodiging verstuurd naar {email}.", "ok")
-                except (OSError, smtplib.SMTPException, ValueError):
-                    db().rollback()
-                    app.logger.exception("Kon de gebruikersuitnodiging niet versturen.")
-                    flash("Uitnodiging versturen is mislukt. Controleer de SMTP-instellingen en serverlog.", "error")
+                db().commit()
+                flash(f"Gebruiker {username} aangemaakt.", "ok")
             return redirect(url_for("admin"))
         if action == "resend_invite":
             uid = request.form.get("uid", type=int)
@@ -1293,7 +1289,7 @@ def admin():
             if not invite_user:
                 flash("Deze gebruiker heeft geen openstaande uitnodiging.", "error")
             elif not smtp_is_configured(smtp_settings()):
-                flash("Stel eerst de SMTP-server en het afzenderadres in bij E-mail.", "error")
+                flash("Stel eerst een geldig afzenderadres in bij E-mail.", "error")
             else:
                 try:
                     mail_invitation(invite_user["id"], invite_user["email"], invite_user["name"])

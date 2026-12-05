@@ -78,18 +78,24 @@ r = post("/rit/4/verwijderen", {}); assert "Rit verwijderd" in r.text
 
 # overzicht
 r = c.get("/?jaar=2026"); assert "Excel-export 2026" in r.text
-# SMTP and one-time email invitations
-sent_invites = []
-A.send_invitation_email = lambda settings, recipient, name, activation_url: sent_invites.append(
-    (settings, recipient, name, activation_url)
-)
+# Directly create users and retain support for pending email invitations
 r = c.get("/beheer")
-assert '<button class="btn primary" type="submit">Uitnodiging versturen</button>' in r.text
-assert 'href="#email">E-mailinstellingen configureren</a>' in r.text
-r = post("/beheer", dict(action="create", name="Piet", email="piet@example.test"))
-assert "Stel eerst de SMTP-server" in r.text
+assert 'name="username"' in r.text and 'name="password"' in r.text
+assert "Gebruiker aanmaken" in r.text
+r = post("/beheer", dict(action="create", name="Piet", username="PIET", password="welkom123"))
+assert "Gebruiker piet aangemaakt" in r.text
 with A.app.app_context():
-    assert not A.db().execute("SELECT 1 FROM users WHERE email='piet@example.test'").fetchone()
+    direct_user = A.db().execute("SELECT * FROM users WHERE username='piet'").fetchone()
+    assert direct_user["active"] == 1 and direct_user["email"] is None
+    assert A.check_password_hash(direct_user["password_hash"], "welkom123")
+r = post("/beheer", dict(action="create", name="Andere Piet", username="piet", password="welkom123"))
+assert "Deze gebruikersnaam bestaat al." in r.text
+r = post("/beheer", dict(action="create", name="Geen wachtwoord", username="geenwachtwoord", password="kort"))
+assert "Wachtwoord moet minimaal 8 tekens zijn." in r.text
+with A.app.app_context():
+    assert not A.db().execute("SELECT 1 FROM users WHERE username='geenwachtwoord'").fetchone()
+
+# SMTP settings are still available for pending invitations
 r = post("/beheer", dict(
     action="save_smtp", smtp_host="mail.example.test", smtp_port="587", smtp_security="starttls",
     smtp_username="ritten", smtp_password="smtp-secret", smtp_sender="ritten@example.test",
@@ -108,38 +114,44 @@ assert "SMTP-instellingen opgeslagen" in r.text
 with A.app.app_context():
     assert A.smtp_settings()["password"] == "smtp-secret"  # empty input preserves the saved password
 
-def fail_sending_invitation(settings, recipient, name, activation_url):
-    raise OSError("SMTP server unavailable")
-
-A.send_invitation_email = fail_sending_invitation
-r = post("/beheer", dict(action="create", name="Test", email="test@example.test"))
-assert "Uitnodiging versturen is mislukt" in r.text
-with A.app.app_context():
-    assert not A.db().execute("SELECT 1 FROM users WHERE email='test@example.test'").fetchone()
+sent_invites = []
+send_invitation_email = A.send_invitation_email
 A.send_invitation_email = lambda settings, recipient, name, activation_url: sent_invites.append(
     (settings, recipient, name, activation_url)
 )
-r = post("/beheer", dict(action="create", name="Piet", email="piet@example.test"))
-assert "Uitnodiging verstuurd naar piet@example.test" in r.text
-assert sent_invites[-1][1:3] == ("piet@example.test", "Piet")
-assert sent_invites[-1][0]["sender"] == "ritten@example.test"
-assert sent_invites[-1][0]["password"] == "smtp-secret"
-invite_token = re.search(r"/uitnodiging/([A-Za-z0-9_-]+)", sent_invites[-1][3]).group(1)
 with A.app.app_context():
-    invitee = A.db().execute("SELECT * FROM users WHERE email='piet@example.test'").fetchone()
-    assert invitee["username"] == "piet@example.test" and invitee["active"] == 0
-    invitee_id = invitee["id"]
+    invite_cursor = A.db().execute(
+        "INSERT INTO users (username, email, name, password_hash, is_admin, active) "
+        "VALUES (?,?,?,?,0,0)",
+        ("pending@example.test", "pending@example.test", "Pending", A.generate_password_hash("unused123")),
+    )
+    invitee_id = invite_cursor.lastrowid
+    invite_token = A.create_invitation(invitee_id)
     A.db().execute(
         "UPDATE user_invitations SET expires_at=? WHERE user_id=?",
         ("2000-01-01T00:00:00", invitee_id),
     )
     A.db().commit()
 assert c.get(f"/uitnodiging/{invite_token}").status_code == 410
-r = post("/login", dict(username="piet@example.test", password="welkom123"))
-assert "Onjuiste gebruikersnaam of wachtwoord" in r.text
+
+def fail_sending_invitation(settings, recipient, name, activation_url):
+    raise OSError("SMTP server unavailable")
+
+A.send_invitation_email = fail_sending_invitation
 r = post("/beheer", dict(action="resend_invite", uid=str(invitee_id)))
-assert "Uitnodiging opnieuw verstuurd" in r.text and len(sent_invites) == 2
-old_token = re.search(r"/uitnodiging/([A-Za-z0-9_-]+)", sent_invites[0][3]).group(1)
+assert "Uitnodiging versturen is mislukt" in r.text
+with A.app.app_context():
+    pending = A.db().execute("SELECT active FROM users WHERE id=?", (invitee_id,)).fetchone()
+    assert pending["active"] == 0
+A.send_invitation_email = lambda settings, recipient, name, activation_url: sent_invites.append(
+    (settings, recipient, name, activation_url)
+)
+r = post("/beheer", dict(action="resend_invite", uid=str(invitee_id)))
+assert "Uitnodiging opnieuw verstuurd naar pending@example.test" in r.text and len(sent_invites) == 1
+assert sent_invites[-1][1:3] == ("pending@example.test", "Pending")
+assert sent_invites[-1][0]["sender"] == "ritten@example.test"
+assert sent_invites[-1][0]["password"] == "smtp-secret"
+old_token = invite_token
 assert c.get(f"/uitnodiging/{old_token}").status_code == 410  # resend invalidates the first link
 invite_token = re.search(r"/uitnodiging/([A-Za-z0-9_-]+)", sent_invites[-1][3]).group(1)
 r = post(f"/uitnodiging/{invite_token}", dict(password="welkom123", confirm_password="welkom123"))
@@ -147,12 +159,47 @@ assert "Account geactiveerd" in r.text
 assert c.get(f"/uitnodiging/{invite_token}").status_code == 410  # activation is one-time
 assert c.get("/login").status_code == 200
 
+# A configured sender can use the local SMTP relay without a server field.
+r = post("/beheer", dict(
+    action="save_smtp", smtp_host="", smtp_port="25", smtp_security="none",
+    smtp_sender="local@example.test",
+))
+assert "SMTP-instellingen opgeslagen" in r.text
+with A.app.app_context():
+    local_settings = A.smtp_settings()
+    assert A.smtp_is_configured(local_settings)
+    assert local_settings["host"] == "" and local_settings["port"] == "25"
+    assert local_settings["security"] == "none"
+
+smtp_connections = []
+
+class SMTPRecorder:
+    def __init__(self, host, port, timeout):
+        smtp_connections.append((host, port))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def send_message(self, _message):
+        return {}
+
+original_smtp = A.smtplib.SMTP
+A.smtplib.SMTP = SMTPRecorder
+try:
+    send_invitation_email(local_settings, "recipient@example.test", "Ontvanger", "https://example.test/invite")
+finally:
+    A.smtplib.SMTP = original_smtp
+assert smtp_connections == [("localhost", 25)]
+
 # --- extra bestuurder: piet aan XY-999-Z koppelen
 c.get("/autos/2")
 r = post("/autos/2/bestuurder", dict(action="add", user_id="2"))
 assert "Piet kan nu ritten registreren" in r.text and "Ontkoppelen" in r.text
 post("/logout", {})
-post("/login", dict(username="piet@example.test", password="welkom123"))
+post("/login", dict(username="piet", password="welkom123"))
 r = c.get("/autos"); assert "je bent bestuurder (hoofdgebruiker: Jan Jansen)" in r.text
 r = c.get("/rit/nieuw"); assert 'value="80"' in r.text   # doorlopende km-stand van Jan
 assert c.get("/autos/2").status_code == 404               # piet mag auto niet beheren
@@ -182,7 +229,7 @@ open(os.path.join(tmp, "voorbeeld_export.xlsx"), "wb").write(r.data)
 # ontkoppelen
 c.get("/autos/2"); r = post("/autos/2/bestuurder", dict(action="remove", user_id="2")); assert "geen bestuurder meer" in r.text
 post("/logout", {})
-post("/login", dict(username="piet@example.test", password="welkom123"))
+post("/login", dict(username="piet", password="welkom123"))
 assert "XY-999-Z" not in c.get("/autos").text
 assert c.get("/rit/1").status_code == 404
 assert c.get("/beheer").status_code == 403
