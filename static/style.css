@@ -52,7 +52,8 @@ input[type=password] { width:calc(25ch + 24px); max-width:100%; }
 select.fit, input[type=date] { width:auto; max-width:100%; padding-right:14px; }
 .vehicle-date { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; }
 .vehicle-date label { min-width:0; margin:4px 0; }
-.vehicle-date select, .vehicle-date input[type=date] { width:100%; min-width:0; }
+.vehicle-date select, .vehicle-date input[type=date] { width:100%; min-width:0; height:44px; }
+.vehicle-date input[type=date] { max-width:10rem; }
 .vehicle-date select { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 input[type=checkbox], input[type=radio] { display:inline; width:auto; margin:0 6px 0 0; }
 .two { display:grid; grid-template-columns:1fr 1fr; gap:10px; } .two label { margin:4px 0; }

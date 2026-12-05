@@ -41,13 +41,16 @@
 
 <h2>Gebruiker toevoegen</h2>
 <p class="muted">De gebruiker krijgt een eenmalige link en kiest zelf een wachtwoord. Het e-mailadres wordt ook de gebruikersnaam. De link verloopt na 24 uur.</p>
+{% if not mail_settings.configured %}
+<p class="muted">Stel eerst SMTP in om de uitnodiging te versturen. <a href="#email">E-mailinstellingen configureren</a>.</p>
+{% endif %}
 <form method="post" class="card form">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
   <input type="hidden" name="action" value="create">
   <label>Naam <input name="name" required></label>
   <label>E-mailadres <input type="email" name="email" autocomplete="email" autocapitalize="none" required></label>
   <label class="check"><input type="checkbox" name="is_admin" value="1"> Beheerder</label>
-  <button class="btn primary" type="submit" {% if not mail_settings.configured %}disabled{% endif %}>Uitnodiging versturen</button>
+  <button class="btn primary" type="submit">Uitnodiging versturen</button>
 </form>
 
 <h2>E-mail</h2>
