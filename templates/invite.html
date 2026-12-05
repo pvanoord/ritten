@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 class="center">Account activeren</h1>
+{% if invitation %}
+<p class="center muted">Je bent uitgenodigd voor Ritten met het account {{ invitation.email }}.</p>
+<form method="post" class="card form narrow">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Wachtwoord <small>(min. 8 tekens)</small>
+    <input type="password" name="password" minlength="8" autocomplete="new-password" required autofocus>
+  </label>
+  <label>Wachtwoord herhalen
+    <input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required>
+  </label>
+  <button class="btn primary big" type="submit">Account activeren</button>
+</form>
+{% elif expired %}
+<p class="center flash error">Deze uitnodiging is verlopen. Vraag de beheerder om een nieuwe uitnodiging.</p>
+{% else %}
+<p class="center flash error">Deze uitnodiging is ongeldig of al gebruikt. Vraag de beheerder om een nieuwe uitnodiging.</p>
+{% endif %}
+{% endblock %}
