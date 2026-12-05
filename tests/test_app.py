@@ -83,6 +83,9 @@ sent_invites = []
 A.send_invitation_email = lambda settings, recipient, name, activation_url: sent_invites.append(
     (settings, recipient, name, activation_url)
 )
+r = c.get("/beheer")
+assert '<button class="btn primary" type="submit">Uitnodiging versturen</button>' in r.text
+assert 'href="#email">E-mailinstellingen configureren</a>' in r.text
 r = post("/beheer", dict(action="create", name="Piet", email="piet@example.test"))
 assert "Stel eerst de SMTP-server" in r.text
 with A.app.app_context():
