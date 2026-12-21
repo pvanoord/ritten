@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2 – 2026-12-21
+
+- Navigatiemenu sluit bij tikken ernaast, bij kiezen van een menu-item, met Escape en na terugvegen
+- Menuknop en uitklapmenu uitgelijnd met de rest van de pagina
+
 ## 0.2.1 – 2026-12-21
 
 - Vormgeving in Apple-stijl: iOS-vormen en -lettertype, doorschijnende kopbalk, grote titels, kaarten zonder randen; de groene huiskleur blijft de accentkleur
