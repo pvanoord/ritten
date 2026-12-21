@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1 – 2026-12-21
+
+- Vormgeving in Apple-stijl: iOS-vormen en -lettertype, doorschijnende kopbalk, grote titels, kaarten zonder randen; de groene huiskleur blijft de accentkleur
+- Soort rit als segmentknop, vinkjes als schakelaars, soort rit als gekleurd label in de rittenlijst
+- Navigatiemenu als iOS-uitklapmenu
+- Kleur van de statusbalk volgt het gekozen thema
+- Het veld "Dit adres opslaan" verschijnt weer pas na tikken op de link
+
 ## 0.2 – 2026-12-05
 
 - Optionele MFA met authenticator-app (TOTP), eenmalige herstelcodes en herinnering voor accounts die MFA nog niet hebben ingesteld
