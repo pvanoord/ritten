@@ -38,6 +38,17 @@
     </nav>
   </details>
 </header>
+<script>
+(function () {
+  // Menu sluiten bij tikken ernaast, Escape, kiezen van een link en terugkeren via terugvegen.
+  const menu = document.querySelector('.nav-menu');
+  function close() { menu.open = false; }
+  document.addEventListener('pointerdown', function (e) { if (menu.open && !menu.contains(e.target)) close(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+  menu.querySelectorAll('nav a').forEach(function (a) { a.addEventListener('click', close); });
+  window.addEventListener('pageshow', close);
+})();
+</script>
 {% endif %}
 <main>
   {% for cat, msg in get_flashed_messages(with_categories=true) %}
