@@ -129,21 +129,48 @@
   const locationButton = document.getElementById('use-location');
   if (locationButton) {
     const locationStatus = document.getElementById('location-status');
+    // Dichtstbijzijnde adres (max. 200 m) via de PDOK Locatieserver; null als er niets gevonden is.
+    async function nearestAddress(lat, lon) {
+      const abort = new AbortController(), timer = setTimeout(function () { abort.abort(); }, 6000);
+      try {
+        const response = await fetch('https://api.pdok.nl/bzk/locatieserver/search/v3_1/reverse?type=adres&rows=1&distance=200&lat=' +
+          lat + '&lon=' + lon, { signal: abort.signal, referrerPolicy: 'no-referrer' });
+        if (!response.ok) return null;
+        const doc = (await response.json()).response.docs[0];
+        return doc && doc.weergavenaam ? doc : null;
+      } catch (_error) {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     locationButton.addEventListener('click', function () {
+      locationStatus.hidden = false;
       if (!navigator.geolocation) {
         locationStatus.textContent = 'GPS is niet beschikbaar. Gebruik GPS in een ondersteunende browser via een beveiligde HTTPS-verbinding.';
         return;
       }
       locationButton.disabled = true;
-      locationStatus.hidden = false;
       locationStatus.textContent = 'Locatie ophalen…';
-      navigator.geolocation.getCurrentPosition(function (position) {
-        toInp.value = 'GPS: ' + position.coords.latitude.toFixed(6) + ', ' +
-          position.coords.longitude.toFixed(6);
+      navigator.geolocation.getCurrentPosition(async function (position) {
+        const lat = position.coords.latitude.toFixed(6), lon = position.coords.longitude.toFixed(6);
+        const gps = 'GPS: ' + lat + ', ' + lon;
+        toInp.value = gps;
         pick('to', null);
         checkSame();
-        locationStatus.textContent = 'GPS-coördinaten ingevuld. Je kunt het adres nog aanpassen.';
+        locationStatus.textContent = 'Adres opzoeken…';
+        const found = await nearestAddress(lat, lon);
         locationButton.disabled = false;
+        // Intussen zelf iets ingevuld of gekozen: niet overschrijven.
+        if (toInp.value !== gps) { locationStatus.hidden = true; return; }
+        if (!found) {
+          locationStatus.textContent = 'Geen adres gevonden; GPS-coördinaten ingevuld. Je kunt het adres nog aanpassen.';
+          return;
+        }
+        toInp.value = found.weergavenaam;
+        toInp.dispatchEvent(new Event('input'));
+        locationStatus.textContent = 'Adres bij benadering ingevuld (ongeveer ' + Math.round(found.afstand) +
+          ' m van je locatie). Controleer het huisnummer.';
       }, function (error) {
         const messages = {
           1: 'Geen toestemming voor locatie. Geef deze website toestemming om GPS te gebruiken.',

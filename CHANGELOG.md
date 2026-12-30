@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0 – 2026-12-30
+
+Eerste stabiele versie.
+
+- GPS-locatie zoekt het dichtstbijzijnde adres (straat, huisnummer, postcode en plaats) op via PDOK; de coördinaten worden daarvoor naar PDOK gestuurd. Zonder resultaat blijven de coördinaten staan
+- De melding dat GPS niet beschikbaar is, wordt nu ook echt getoond
+
 ## 0.2.2 – 2026-12-21
 
 - Navigatiemenu sluit bij tikken ernaast, bij kiezen van een menu-item, met Escape en na terugvegen

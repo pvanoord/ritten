@@ -1,6 +1,6 @@
 # Ritten – zelf gehoste kilometerregistratie
 
-> **Versie 0.2.2.** Werkt, maar is nog in ontwikkeling. Zie [CHANGELOG.md](CHANGELOG.md).
+> **Versie 1.0.** Zie [CHANGELOG.md](CHANGELOG.md).
 
 Kleine webapp om ritten vanaf je telefoon bij te houden volgens de eisen van de Belastingdienst
 voor een sluitende rittenregistratie (auto van de zaak / lease, < 500 km privé).
@@ -33,6 +33,11 @@ lokale relay zonder authenticatie. SMTP-wachtwoorden worden versleuteld opgeslag
 **Vaste adressen:** onder *Adressen* sla je adressen op met een naam (Werk, Klant Jansen). Bij een rit kies je
 ze met één tik, of je tikt bij het adres op "☆ Dit adres opslaan". Het thuisadres uit *Account* staat er
 automatisch bij. Adressen zijn per gebruiker.
+
+**GPS-locatie:** bij het aankomstadres vult *Gebruik GPS-locatie* het dichtstbijzijnde Nederlandse adres in (bij
+benadering, binnen 200 meter; controleer het huisnummer). De browser stuurt de coördinaten daarvoor naar de
+[PDOK Locatieserver](https://www.pdok.nl). Wordt er geen adres gevonden, dan worden de coördinaten ingevuld.
+GPS werkt alleen via HTTPS.
 
 **Extra bestuurders:** elke auto heeft een hoofdgebruiker (aan wie hij ter beschikking staat). Op de pagina
 van de auto koppel je andere gebruikers als bestuurder. Zij kunnen dan ritten met die auto registreren; de
@@ -95,8 +100,8 @@ Bewaar daarnaast per jaar de Excel-export.
 
 ## Updaten
 
-Maak vóór een productie-update eerst een back-up van de volledige `data/`-map. De eerste start van versie
-0.2 voegt MFA-, e-mail- en uitnodigingstabellen toe aan de bestaande SQLite-database; bestaande accounts, auto's en ritten
+Maak vóór een productie-update eerst een back-up van de volledige `data/`-map. Kom je van een
+versie vóór 0.2, dan voegt de eerste start MFA-, e-mail- en uitnodigingstabellen toe aan de bestaande SQLite-database; bestaande accounts, auto's en ritten
 blijven behouden. Zorg dat het proces de `data/`-map kan beschrijven. Gebruikers zonder MFA blijven inloggen
 met hun huidige wachtwoord en krijgen daarna een herinnering om MFA in te stellen.
 
