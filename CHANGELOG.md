@@ -1,6 +1,6 @@
 # Changelog
 
-## Nog niet uitgebracht
+## 1.0.1 – 2026-12-31
 
 - MIT-licentie toegevoegd: gratis te gebruiken, aan te passen en te verspreiden
 
