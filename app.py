@@ -6,7 +6,9 @@ afwijkende route en prive-omrijkilometers.
 """
 import base64
 import hashlib
+import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
@@ -38,7 +40,33 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")) a
 PER_PAGE_DEFAULT, PER_PAGE_MIN, PER_PAGE_MAX = 20, 5, 200
 KINDS = {"zakelijk": "Zakelijk", "woonwerk": "Woon-werk", "prive": "Privé"}
 
+MAX_KM = 9_999_999
+MIN_PASSWORD = 10
+LOGIN_WINDOW = 15 * 60  # seconden
+SESSION_DAYS = 90
+
+os.umask(0o077)  # nieuwe bestanden (database, sleutels) alleen leesbaar voor de app zelf
 os.makedirs(DATA_DIR, exist_ok=True)
+
+# Beveiligingslog naar stderr, dus zichtbaar met "docker compose logs".
+seclog = logging.getLogger("ritten.security")
+if not seclog.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(asctime)s BEVEILIGING %(message)s"))
+    seclog.addHandler(_handler)
+    seclog.setLevel(logging.INFO)
+    seclog.propagate = False
+
+
+def protect_data_files():
+    """Zet ook bestaande gegevensbestanden op alleen-eigenaar."""
+    for name in ("ritten.db", "ritten.db-wal", "ritten.db-shm", "secret.key", "mfa.key"):
+        path = os.path.join(DATA_DIR, name)
+        try:
+            if os.path.exists(path) and os.stat(path).st_mode & 0o077:
+                os.chmod(path, 0o600)
+        except OSError as error:
+            seclog.warning("bestandsrechten van %s niet aangepast: %s", name, error)
 
 
 def _secret_key():
@@ -58,7 +86,8 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get("SECURE_COOKIES", "0") == "1",
-    PERMANENT_SESSION_LIFETIME=timedelta(days=90),
+    PERMANENT_SESSION_LIFETIME=timedelta(days=SESSION_DAYS),
+    MAX_CONTENT_LENGTH=256 * 1024,
 )
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
@@ -75,7 +104,8 @@ CREATE TABLE IF NOT EXISTS users (
     mfa_enabled INTEGER NOT NULL DEFAULT 0,
     mfa_secret TEXT,
     auth_version INTEGER NOT NULL DEFAULT 0,
-    trips_per_page INTEGER NOT NULL DEFAULT 20
+    trips_per_page INTEGER NOT NULL DEFAULT 20,
+    mfa_last_step INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS vehicles (
     id INTEGER PRIMARY KEY,
@@ -144,6 +174,15 @@ CREATE TABLE IF NOT EXISTS mfa_login_limits (
     failed_attempts INTEGER NOT NULL DEFAULT 0,
     locked_until TEXT
 );
+CREATE TABLE IF NOT EXISTS login_limits (
+    key TEXT PRIMARY KEY,
+    failed INTEGER NOT NULL,
+    expires_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS revoked_sessions (
+    sid_hash TEXT PRIMARY KEY,
+    expires_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -198,6 +237,7 @@ def init_db():
         "mfa_secret": "TEXT",
         "auth_version": "INTEGER NOT NULL DEFAULT 0",
         "trips_per_page": f"INTEGER NOT NULL DEFAULT {PER_PAGE_DEFAULT}",
+        "mfa_last_step": "INTEGER NOT NULL DEFAULT 0",
     }
     for column, declaration in migrations.items():
         if column not in user_columns:
@@ -208,6 +248,7 @@ def init_db():
 
 
 init_db()
+protect_data_files()
 
 
 def _mfa_cipher():
@@ -341,8 +382,14 @@ def make_recovery_codes():
 
 def verify_mfa_code(user_id, secret, submitted):
     code = submitted.strip()
-    if re.fullmatch(r"\d{6}", code) and pyotp.TOTP(secret).verify(code, valid_window=1):
-        return True
+    if re.fullmatch(r"[0-9]{6}", code):
+        totp, current = pyotp.TOTP(secret), int(time.time()) // 30
+        for step in (current - 1, current, current + 1):
+            if secrets.compare_digest(totp.at(step * 30), code):
+                # Elke code werkt maar één keer, ook binnen de geldigheidsduur.
+                return db().execute("UPDATE users SET mfa_last_step=? WHERE id=? AND mfa_last_step<?",
+                                    (step, user_id, step)).rowcount == 1
+        return False
     normalized = re.sub(r"[^A-F0-9]", "", code.upper())
     if len(normalized) != 16:
         return False
@@ -353,8 +400,129 @@ def verify_mfa_code(user_id, secret, submitted):
     return deleted.rowcount == 1
 
 
+def totp_clock_offset(secret, submitted):
+    """Seconden verschil als de code wel klopt voor een ander moment (max. 10 minuten), anders None.
+
+    Alleen voor een uitleg bij een afgekeurde code; de code wordt hiermee nooit geaccepteerd."""
+    code = submitted.strip()
+    if not re.fullmatch(r"[0-9]{6}", code):
+        return None
+    totp, current = pyotp.TOTP(secret), int(time.time()) // 30
+    for distance in range(2, 21):
+        for step in (-distance, distance):
+            if secrets.compare_digest(totp.at((current + step) * 30), code):
+                return step * 30
+    return None
+
+
 def safe_next(value):
-    return value if value.startswith("/") and not value.startswith("//") else url_for("index")
+    """Alleen paden binnen de app; browsers negeren tabs en lezen een backslash als '/'."""
+    return value if re.fullmatch(r"/(?!/)[^\\\x00-\x20\x7f]*", value) else url_for("index")
+
+
+# ---------------------------------------------------------------- beveiliging
+
+def security_log(event, **details):
+    """Eén regel per gebeurtenis; waarden als JSON zodat invoer geen logregels kan vervalsen."""
+    user = g.get("user")
+    if user is not None:
+        details.setdefault("door", user["username"])
+    details["ip"] = request.remote_addr
+    seclog.info("%s %s", event, json.dumps(details, ensure_ascii=True))
+
+
+COMMON_PASSWORDS = {
+    "password", "passw", "wachtwoord", "welkom", "welcome", "geheim", "secret", "qwerty", "qwertyuiop", "azerty",
+    "asdfghjkl", "admin", "administrator", "beheer", "beheerder", "letmein", "iloveyou", "login", "test", "testtest",
+    "ritten", "changeme", "monkey", "dragon", "football", "voetbal", "ajax", "feyenoord", "amsterdam", "nederland",
+    "zomer", "winter", "lente", "herfst", "summer", "spring", "abcdefghij", "wachtwoordwachtwoord", "passwordpassword",
+}
+
+
+def password_error(password, username=""):
+    """Reden waarom een nieuw wachtwoord niet mag, of None."""
+    if len(password) < MIN_PASSWORD:
+        return f"Wachtwoord moet minimaal {MIN_PASSWORD} tekens zijn."
+    if len(password) > 256:
+        return "Wachtwoord mag maximaal 256 tekens zijn."
+    letters = re.sub(r"[\W\d_]", "", password.casefold())
+    own = re.sub(r"[\W\d_]", "", username.casefold())
+    if not letters or letters in COMMON_PASSWORDS or (own and letters == own) or len(set(password)) < 5:
+        return "Dit wachtwoord is te makkelijk te raden. Kies bijvoorbeeld een paar losse woorden achter elkaar."
+    return None
+
+
+def client_network():
+    """IP-adres van de bezoeker; IPv6 per /64, omdat één aansluiting zo'n heel blok heeft."""
+    try:
+        ip = ipaddress.ip_address(request.remote_addr or "")
+    except ValueError:
+        return "onbekend"
+    return str(ipaddress.ip_network(f"{ip}/64", strict=False)) if ip.version == 6 else str(ip)
+
+
+def login_limits(username):
+    net, username = client_network(), username[:200]
+    return ((f"pair:{net}:{username}", 10), (f"user:{username}", 50), (f"ip:{net}", 50))
+
+
+def login_blocked(username):
+    return any(db().execute("SELECT 1 FROM login_limits WHERE key=? AND failed>=? AND expires_at>?",
+                            (key, limit, time.time())).fetchone() for key, limit in login_limits(username))
+
+
+def record_login_failure(username):
+    current = time.time()
+    db().execute("DELETE FROM login_limits WHERE expires_at<=?", (current,))
+    for key, _limit in login_limits(username):
+        db().execute("INSERT INTO login_limits (key, failed, expires_at) VALUES (?,1,?) ON CONFLICT(key) DO UPDATE "
+                     "SET failed=failed+1, expires_at=excluded.expires_at", (key, current + LOGIN_WINDOW))
+    db().commit()
+
+
+def clear_login_failures(username, everywhere=False):
+    """Na een goede login; 'everywhere' als de beheerder een nieuw wachtwoord instelt."""
+    db().execute("DELETE FROM login_limits WHERE key IN (?,?)", [key for key, _limit in login_limits(username)[:2]])
+    if everywhere:
+        suffix = ":" + username[:200]
+        db().execute("DELETE FROM login_limits WHERE key LIKE 'pair:%' AND substr(key, ?)=?", (-len(suffix), suffix))
+    db().commit()
+
+
+def start_session(user):
+    session.clear()
+    session.permanent = True
+    session["uid"] = user["id"]
+    session["auth_version"] = user["auth_version"]
+    session["sid"] = secrets.token_urlsafe(24)
+    g.user = user
+
+
+def sid_hash(sid):
+    return hashlib.sha256(sid.encode()).hexdigest()
+
+
+def csp_nonce():
+    if "csp_nonce" not in g:
+        g.csp_nonce = secrets.token_urlsafe(16)
+    return g.csp_nonce
+
+
+@app.after_request
+def security_headers(response):
+    headers = response.headers
+    headers.setdefault(
+        "Content-Security-Policy",
+        f"default-src 'none'; script-src 'nonce-{csp_nonce()}'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self' https://api.pdok.nl; manifest-src 'self'; "
+        "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+    headers.setdefault("X-Frame-Options", "DENY")
+    headers.setdefault("X-Content-Type-Options", "nosniff")
+    headers.setdefault("Referrer-Policy", "same-origin")
+    headers.setdefault("Permissions-Policy", "geolocation=(self), camera=(), microphone=()")
+    if request.endpoint not in ("static", "manifest"):
+        headers.setdefault("Cache-Control", "no-store")
+    return response
 
 
 def render_account(recovery_codes=None):
@@ -418,9 +586,12 @@ def now():
 
 def parse_date(value, field):
     try:
-        return date.fromisoformat(value).isoformat()
+        parsed = date.fromisoformat(value)
     except (TypeError, ValueError):
         raise ValueError(f"Ongeldige datum bij '{field}'.")
+    if not 1950 <= parsed.year <= 2100:
+        raise ValueError(f"Ongeldige datum bij '{field}'.")
+    return parsed.isoformat()
 
 
 def parse_int(value, field, minimum=0):
@@ -430,6 +601,8 @@ def parse_int(value, field, minimum=0):
         raise ValueError(f"'{field}' moet een heel getal zijn.")
     if n < minimum:
         raise ValueError(f"'{field}' mag niet kleiner zijn dan {minimum}.")
+    if n > MAX_KM:
+        raise ValueError(f"'{field}' is te groot.")
     return n
 
 
@@ -441,11 +614,11 @@ def current_user():
         return None
     if "user" not in g:
         user = db().execute("SELECT * FROM users WHERE id=? AND active=1", (uid,)).fetchone()
-        session_version = session.get("auth_version")
-        legacy_session = (
-            user and session_version is None and not user["mfa_enabled"] and user["auth_version"] == 0
-        )
-        if user and not legacy_session and session_version != user["auth_version"]:
+        sid = session.get("sid")
+        # Sessies van vóór 1.0.2 hebben geen sid en kunnen niet worden ingetrokken: opnieuw inloggen.
+        revoked = not sid or db().execute(
+            "SELECT 1 FROM revoked_sessions WHERE sid_hash=?", (sid_hash(sid),)).fetchone()
+        if user and (revoked or session.get("auth_version") != user["auth_version"]):
             session.clear()
             user = None
         g.user = user
@@ -481,13 +654,19 @@ def csrf_token():
 def check_csrf():
     if request.method == "POST":
         sent, expected = request.form.get("csrf"), session.get("csrf")
-        if not sent or not expected or not secrets.compare_digest(sent, expected):
+        if not sent or not expected or not secrets.compare_digest(sent.encode(), expected.encode()):
             abort(400, "Formulier verlopen, probeer opnieuw.")
+        for field, value in request.form.items(multi=True):
+            if len(value) > 2000:
+                abort(400, "Een van de velden is te lang (maximaal 2000 tekens).")
+            if "password" not in field and re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", value):
+                abort(400, "Een van de velden bevat ongeldige tekens.")
 
 
 @app.context_processor
 def inject():
-    return {"csrf_token": csrf_token, "user": current_user(), "KINDS": KINDS, "VERSION": VERSION}
+    return {"csrf_token": csrf_token, "user": current_user(), "KINDS": KINDS, "VERSION": VERSION,
+            "csp_nonce": csp_nonce, "min_password": MIN_PASSWORD}
 
 
 @app.template_filter("nl_date")
@@ -502,6 +681,9 @@ def km_filter(value):
     return f"{int(value or 0):,}".replace(",", ".")
 
 
+DUMMY_HASH = generate_password_hash(secrets.token_hex(16))
+
+
 @app.route("/setup", methods=["GET", "POST"])
 def setup():
     if db().execute("SELECT COUNT(*) FROM users").fetchone()[0]:
@@ -510,12 +692,14 @@ def setup():
         username = request.form.get("username", "").strip().lower()
         name = request.form.get("name", "").strip()
         password = request.form.get("password", "")
-        if not username or not name or len(password) < 8:
-            flash("Vul alles in; wachtwoord minimaal 8 tekens.", "error")
+        error = "Vul alles in." if not username or not name else password_error(password, username)
+        if error:
+            flash(error, "error")
         else:
             db().execute("INSERT INTO users (username, name, password_hash, is_admin) VALUES (?,?,?,1)",
                          (username, name, generate_password_hash(password)))
             db().commit()
+            security_log("eerste_beheerder_aangemaakt", gebruiker=username)
             flash("Beheerder aangemaakt. Log nu in.", "ok")
             return redirect(url_for("login"))
     return render_template("setup.html")
@@ -527,18 +711,26 @@ def login():
         return redirect(url_for("setup"))
     if request.method == "POST":
         username = request.form.get("username", "").strip().lower()
+        if login_blocked(username):
+            security_log("login_geblokkeerd")
+            flash("Te veel mislukte pogingen. Probeer het over een kwartier opnieuw.", "error")
+            return render_template("login.html"), 429
         row = db().execute("SELECT * FROM users WHERE username=? AND active=1", (username,)).fetchone()
-        if row and check_password_hash(row["password_hash"], request.form.get("password", "")):
+        # Ook bij een onbekende naam een hash berekenen, zodat de antwoordtijd niets verraadt.
+        valid = check_password_hash(row["password_hash"] if row else DUMMY_HASH, request.form.get("password", ""))
+        if row and valid:
+            clear_login_failures(username)
             session.clear()
             if row["mfa_enabled"]:
                 session["mfa_pending_uid"] = row["id"]
                 session["mfa_started"] = time.time()
                 session["mfa_next"] = safe_next(request.args.get("next", ""))
                 return redirect(url_for("mfa_verify"))
-            session.permanent = True
-            session["uid"] = row["id"]
-            session["auth_version"] = row["auth_version"]
+            start_session(row)
+            security_log("login_gelukt")
             return redirect(safe_next(request.args.get("next", "")))
+        record_login_failure(username)
+        security_log("login_mislukt", gebruiker=username if row else "(onbekend)")
         flash("Onjuiste gebruikersnaam of wachtwoord.", "error")
     return render_template("login.html")
 
@@ -571,15 +763,16 @@ def mfa_verify():
             db().execute("DELETE FROM mfa_login_limits WHERE user_id=?", (user["id"],))
             db().commit()
             next_url = session.get("mfa_next", url_for("index"))
-            session.clear()
-            session.permanent = True
-            session["uid"] = user["id"]
-            session["auth_version"] = user["auth_version"]
+            start_session(user)
+            security_log("login_gelukt", mfa=True)
             return redirect(next_url)
         locked = record_mfa_failure(user["id"])
+        # Een klokverschil komt hier alleen in de log; op het scherm zou het helpen bij het raden van codes.
+        security_log("mfa_code_onjuist", gebruiker=user["username"], geblokkeerd=locked,
+                     klokverschil_seconden=totp_clock_offset(secret, request.form.get("code", "")))
         flash(
             "Te veel onjuiste codes. Probeer het over vijf minuten opnieuw."
-            if locked else "De verificatiecode klopt niet.",
+            if locked else "De verificatiecode klopt niet of is al gebruikt.",
             "error",
         )
     return _render_mfa_verify(locked=locked)
@@ -593,6 +786,13 @@ def _render_mfa_verify(locked=False, status=200):
 
 @app.route("/logout", methods=["POST"])
 def logout():
+    if current_user():
+        # Trek de sessie ook op de server in, zodat een gekopieerde cookie niet meer werkt.
+        db().execute("DELETE FROM revoked_sessions WHERE expires_at<=?", (time.time(),))
+        db().execute("INSERT OR IGNORE INTO revoked_sessions (sid_hash, expires_at) VALUES (?,?)",
+                     (sid_hash(session["sid"]), time.time() + (SESSION_DAYS + 1) * 86400))
+        db().commit()
+        security_log("uitgelogd")
     session.clear()
     return redirect(url_for("login"))
 
@@ -612,8 +812,9 @@ def accept_invitation(token):
     if request.method == "POST":
         password = request.form.get("password", "")
         confirm = request.form.get("confirm_password", "")
-        if len(password) < 8:
-            flash("Wachtwoord moet minimaal 8 tekens zijn.", "error")
+        error = password_error(password, invitation["email"] or "")
+        if error:
+            flash(error, "error")
         elif password != confirm:
             flash("De wachtwoorden zijn niet gelijk.", "error")
         else:
@@ -623,6 +824,7 @@ def accept_invitation(token):
             )
             db().execute("DELETE FROM user_invitations WHERE user_id=?", (invitation["user_id"],))
             db().commit()
+            security_log("account_geactiveerd", gebruiker=invitation["email"])
             flash("Account geactiveerd. Je kunt nu inloggen.", "ok")
             return redirect(url_for("login"))
     response = make_response(render_template("invite.html", invitation=invitation, expired=False))
@@ -650,14 +852,16 @@ def account():
             if not check_password_hash(u["password_hash"], request.form.get("old_password", "")):
                 flash("Huidig wachtwoord klopt niet.", "error")
                 return redirect(url_for("account"))
-            if len(new) < 8:
-                flash("Nieuw wachtwoord moet minimaal 8 tekens zijn.", "error")
+            error = password_error(new, u["username"])
+            if error:
+                flash(error, "error")
                 return redirect(url_for("account"))
             db().execute(
                 "UPDATE users SET password_hash=?, auth_version=auth_version+1 WHERE id=?",
                 (generate_password_hash(new), u["id"]),
             )
             session["auth_version"] = u["auth_version"] + 1
+            security_log("wachtwoord_gewijzigd")
         db().commit()
         flash("Opgeslagen.", "ok")
         return redirect(url_for("account"))
@@ -695,7 +899,14 @@ def account_mfa():
             secret = decrypt_mfa_secret(pending["secret_encrypted"])
             code = request.form.get("code", "").strip()
             if not re.fullmatch(r"\d{6}", code) or not pyotp.TOTP(secret).verify(code, valid_window=1):
-                flash("De verificatiecode klopt niet. Probeer het opnieuw.", "error")
+                offset = totp_clock_offset(secret, code)
+                if offset is None:
+                    flash("De verificatiecode klopt niet. Probeer het opnieuw.", "error")
+                else:
+                    security_log("klok_loopt_niet_gelijk", verschil_seconden=offset)
+                    flash(f"De klok van de server en die van je telefoon lopen ongeveer {abs(offset)} seconden uiteen, "
+                          "of je gebruikte een oude code. Probeer een nieuwe code. Lukt dat niet, zet dan op beide de "
+                          "tijd op automatisch.", "error")
             else:
                 codes, hashes = make_recovery_codes()
                 db().execute(
@@ -711,6 +922,7 @@ def account_mfa():
                 db().commit()
                 session["auth_version"] = user["auth_version"] + 1
                 g.user = db().execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
+                security_log("mfa_ingeschakeld")
                 flash("MFA is ingeschakeld. Bewaar de herstelcodes veilig.", "ok")
                 return render_account(recovery_codes=codes)
 
@@ -721,7 +933,8 @@ def account_mfa():
             flash("Huidig wachtwoord klopt niet.", "error")
         elif not verify_mfa_code(user["id"], decrypt_mfa_secret(user["mfa_secret"]),
                                  request.form.get("code", "")):
-            flash("De authenticator- of herstelcode klopt niet.", "error")
+            security_log("mfa_code_onjuist", actie=action)
+            flash("De authenticator- of herstelcode klopt niet of is al gebruikt.", "error")
         elif action == "disable":
             db().execute(
                 "UPDATE users SET mfa_enabled=0, mfa_secret=NULL, auth_version=auth_version+1 WHERE id=?",
@@ -733,6 +946,7 @@ def account_mfa():
             db().commit()
             session["auth_version"] = user["auth_version"] + 1
             g.user = db().execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
+            security_log("mfa_uitgeschakeld")
             flash("MFA is uitgeschakeld.", "ok")
         else:
             codes, hashes = make_recovery_codes()
@@ -742,6 +956,7 @@ def account_mfa():
                 [(user["id"], code_hash, now()) for code_hash in hashes],
             )
             db().commit()
+            security_log("herstelcodes_vernieuwd")
             flash("De oude herstelcodes zijn ongeldig. Bewaar deze nieuwe codes veilig.", "ok")
             return render_account(recovery_codes=codes)
 
@@ -842,7 +1057,7 @@ def vehicle_form(vid=None):
     if request.method == "POST":
         f = request.form
         if me["is_admin"] and f.get("owner_id"):
-            uid = parse_int(f.get("owner_id"), "Hoofdgebruiker")
+            uid = f.get("owner_id", type=int)
             if not any(u["id"] == uid for u in all_users):
                 abort(400)
         try:
@@ -1283,11 +1498,14 @@ def mail_invitation(user_id, recipient, name):
 def export():
     u = current_user()
     year = request.args.get("jaar", type=int) or date.today().year
+    if not 1950 <= year <= 2100:
+        abort(400, "Ongeldig jaar.")
     target = u
     if request.args.get("gebruiker", type=int) and u["is_admin"]:
         target = db().execute("SELECT * FROM users WHERE id=?", (request.args.get("gebruiker", type=int),)).fetchone()
         if not target:
             abort(404)
+        security_log("export_van_gebruiker", gebruiker=target["username"], jaar=year)
     y0, y1 = f"{year}-01-01", f"{year}-12-31"
     p = {"uid": target["id"], "y0": y0, "y1": y1}
     # Auto's als hoofdgebruiker (alle ritten, ook van andere bestuurders) en als extra bestuurder (eigen ritten).
@@ -1328,6 +1546,7 @@ def admin():
             if error:
                 flash(error, "error")
             else:
+                security_log("smtp_gewijzigd")
                 flash("SMTP-instellingen opgeslagen.", "ok")
             return redirect(url_for("admin") + "#email")
         if action == "create":
@@ -1336,8 +1555,8 @@ def admin():
             password = request.form.get("password", "")
             if not name or not username:
                 flash("Vul een naam en gebruikersnaam in.", "error")
-            elif len(password) < 8:
-                flash("Wachtwoord moet minimaal 8 tekens zijn.", "error")
+            elif password_error(password, username):
+                flash(password_error(password, username), "error")
             elif db().execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
                 flash("Deze gebruikersnaam bestaat al.", "error")
             else:
@@ -1348,6 +1567,7 @@ def admin():
                      1 if request.form.get("is_admin") else 0),
                 )
                 db().commit()
+                security_log("gebruiker_aangemaakt", gebruiker=username, beheerder=bool(request.form.get("is_admin")))
                 flash(f"Gebruiker {username} aangemaakt.", "ok")
             return redirect(url_for("admin"))
         if action == "resend_invite":
@@ -1371,22 +1591,29 @@ def admin():
             return redirect(url_for("admin"))
         else:
             uid = request.form.get("uid", type=int)
+            target = db().execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+            if not target:
+                abort(404)
             if uid == current_user()["id"] and action in ("toggle", "toggle_admin"):
                 flash("Je kunt jezelf niet uitschakelen of je beheerrechten afnemen.", "error")
             elif action == "reset":
                 pw = request.form.get("password", "")
-                if len(pw) < 8:
-                    flash("Wachtwoord minimaal 8 tekens.", "error")
+                if password_error(pw, target["username"]):
+                    flash(password_error(pw, target["username"]), "error")
                 else:
                     db().execute(
                         "UPDATE users SET password_hash=?, auth_version=auth_version+1 WHERE id=?",
                         (generate_password_hash(pw), uid),
                     )
+                    clear_login_failures(target["username"], everywhere=True)
+                    security_log("wachtwoord_gereset", gebruiker=target["username"])
                     flash("Wachtwoord gewijzigd.", "ok")
             elif action == "toggle":
                 db().execute("UPDATE users SET active=1-active WHERE id=?", (uid,))
+                security_log("gebruiker_in_of_uitgeschakeld", gebruiker=target["username"], actief=not target["active"])
             elif action == "toggle_admin":
                 db().execute("UPDATE users SET is_admin=1-is_admin WHERE id=?", (uid,))
+                security_log("beheerrecht_gewijzigd", gebruiker=target["username"], beheerder=not target["is_admin"])
         db().commit()
         return redirect(url_for("admin"))
     users = db().execute(
@@ -1427,5 +1654,21 @@ def bad_request(e):
     return render_template("error.html", msg=e.description), 400
 
 
+@app.errorhandler(413)
+def too_large(_e):
+    return render_template("error.html", msg="Het formulier is te groot."), 413
+
+
+@app.errorhandler(OverflowError)
+def number_too_large(_e):
+    """Getallen buiten het bereik van de database, bijvoorbeeld een onzinnig id in de URL."""
+    return render_template("error.html", msg="Ongeldige waarde."), 400
+
+
+@app.errorhandler(500)
+def server_error(_e):
+    return "Er ging iets mis. Probeer het opnieuw; blijft het fout gaan, kijk dan in de serverlog.", 500
+
+
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8000, debug=True)
+    app.run(host="127.0.0.1", port=8000)

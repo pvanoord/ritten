@@ -65,9 +65,9 @@
 </form>
 
 {% if tid %}
-<form method="post" action="{{ url_for('trip_delete', tid=tid) }}" onsubmit="return confirm('Rit verwijderen?')">
+<form method="post" action="{{ url_for('trip_delete', tid=tid) }}">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-  <button class="btn danger" type="submit">Rit verwijderen</button>
+  <button class="btn danger" type="submit" data-confirm="Rit verwijderen?">Rit verwijderen</button>
 </form>
 {% if history %}
 <div class="card"><h2>Historie</h2>
@@ -76,7 +76,7 @@
 {% endif %}
 {% endif %}
 
-<script>
+<script nonce="{{ csp_nonce() }}">
 (function () {
   const s = document.getElementById('start_km'), e = document.getElementById('end_km'),
         out = document.getElementById('dist'), veh = document.getElementById('vehicle');

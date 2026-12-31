@@ -1,8 +1,10 @@
 """Excel-export van de rittenregistratie (een tabblad per auto + overzicht + controle)."""
 import json
+import re
 from datetime import date, datetime
 
 from openpyxl import Workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -14,6 +16,29 @@ THIN = Side(style="thin", color="BFBFBF")
 BOX = Border(top=THIN, bottom=THIN, left=THIN, right=THIN)
 KM = "#,##0"
 DATE = "DD-MM-YYYY"
+
+
+def _clean(value):
+    """Verwijder stuurtekens; Excel-bestanden mogen die niet bevatten."""
+    if isinstance(value, str):
+        return ILLEGAL_CHARACTERS_RE.sub("", value)
+    if isinstance(value, dict):
+        return {k: _clean(v) for k, v in value.items()}
+    return value
+
+
+def _rows(rows):
+    return [_clean({k: row[k] for k in row.keys()}) for row in rows]
+
+
+def _formulas_to_text(wb):
+    """De app schrijft zelf geen formules: alles wat met '=' begint is invoer en moet tekst blijven."""
+    for ws in wb:
+        for row in ws.iter_rows():
+            for c in row:
+                if c.data_type in ("f", "e"):
+                    c.data_type = "s"
+                    c.quotePrefix = True
 
 
 def d(value):
@@ -31,7 +56,7 @@ def _header(ws, row, labels, widths=None):
 
 
 def _sheet_name(base, used):
-    name = (base or "Auto")[:28]
+    name = re.sub(r"[\[\]:*?/\\']", "-", base or "")[:28] or "Auto"
     n, out = 2, name
     while out in used:
         out = f"{name[:25]}-{n}"
@@ -41,6 +66,7 @@ def _sheet_name(base, used):
 
 
 def build_workbook(user, year, vehicles, trips, history, kinds):
+    user, vehicles, trips = _rows([user])[0], _rows(vehicles), _rows(trips)
     wb = Workbook()
     ov = wb.active
     ov.title = "Overzicht"
@@ -189,11 +215,11 @@ def build_workbook(user, year, vehicles, trips, history, kinds):
     if not history:
         hist["A4"] = "Geen wijzigingen na invoer."
     for i, h in enumerate(history, 4):
-        old = json.loads(h["old_data"]) if h["old_data"] else {}
-        new = json.loads(h["new_data"]) if h["new_data"] else {}
+        old = _clean(json.loads(h["old_data"])) if h["old_data"] else {}
+        new = _clean(json.loads(h["new_data"])) if h["new_data"] else {}
         fmt = lambda x: (f"{x.get('start_km')}-{x.get('end_km')} km, {x.get('from_addr')} > {x.get('to_addr')}, "
                          f"{kinds.get(x.get('kind'), '')}") if x else ""
-        vals = [datetime.fromisoformat(h["changed_at"]), h["name"], h["action"],
+        vals = [datetime.fromisoformat(h["changed_at"]), _clean(h["name"]), h["action"],
                 d((old or new).get("date")), fmt(old), fmt(new)]
         for j, val in enumerate(vals, 1):
             c = hist.cell(row=i, column=j, value=val)
@@ -204,4 +230,5 @@ def build_workbook(user, year, vehicles, trips, history, kinds):
             elif j == 4:
                 c.number_format = DATE
 
+    _formulas_to_text(wb)
     return wb
