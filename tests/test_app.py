@@ -18,6 +18,12 @@ def tok():
     with c.session_transaction() as s:
         return s.get("csrf")
 
+def fresh_code(secret):
+    """Een code werkt maar één keer; de test logt vaker in dan eens per 30 seconden."""
+    with A.app.app_context():
+        A.db().execute("UPDATE users SET mfa_last_step=0"); A.db().commit()
+    return pyotp.TOTP(secret).now()
+
 def post(url, data, follow=True):
     c.get("/login")  # ensure csrf
     r = c.get(url.split("?")[0]) if False else None
@@ -26,9 +32,9 @@ def post(url, data, follow=True):
 
 r = c.get("/", follow_redirects=True); assert "Eerste installatie" in r.text
 c.get("/setup")
-r = post("/setup", dict(name="Jan Jansen", username="jan", password="geheim123"))
+r = post("/setup", dict(name="Jan Jansen", username="jan", password="fietsbel-kade-7"))
 assert "Beheerder aangemaakt" in r.text, r.text
-r = post("/login", dict(username="jan", password="geheim123"))
+r = post("/login", dict(username="jan", password="fietsbel-kade-7"))
 assert "Voeg eerst je auto" in r.text
 assert '<details class="nav-menu">' in r.text and 'aria-label="Hoofdnavigatie"' in r.text
 
@@ -82,16 +88,16 @@ r = c.get("/?jaar=2026"); assert "Excel-export 2026" in r.text
 r = c.get("/beheer")
 assert 'name="username"' in r.text and 'name="password"' in r.text
 assert "Gebruiker aanmaken" in r.text
-r = post("/beheer", dict(action="create", name="Piet", username="PIET", password="welkom123"))
+r = post("/beheer", dict(action="create", name="Piet", username="PIET", password="tuinhek-molen-4"))
 assert "Gebruiker piet aangemaakt" in r.text
 with A.app.app_context():
     direct_user = A.db().execute("SELECT * FROM users WHERE username='piet'").fetchone()
     assert direct_user["active"] == 1 and direct_user["email"] is None
-    assert A.check_password_hash(direct_user["password_hash"], "welkom123")
-r = post("/beheer", dict(action="create", name="Andere Piet", username="piet", password="welkom123"))
+    assert A.check_password_hash(direct_user["password_hash"], "tuinhek-molen-4")
+r = post("/beheer", dict(action="create", name="Andere Piet", username="piet", password="tuinhek-molen-4"))
 assert "Deze gebruikersnaam bestaat al." in r.text
 r = post("/beheer", dict(action="create", name="Geen wachtwoord", username="geenwachtwoord", password="kort"))
-assert "Wachtwoord moet minimaal 8 tekens zijn." in r.text
+assert "Wachtwoord moet minimaal 10 tekens zijn." in r.text
 with A.app.app_context():
     assert not A.db().execute("SELECT 1 FROM users WHERE username='geenwachtwoord'").fetchone()
 
@@ -154,7 +160,7 @@ assert sent_invites[-1][0]["password"] == "smtp-secret"
 old_token = invite_token
 assert c.get(f"/uitnodiging/{old_token}").status_code == 410  # resend invalidates the first link
 invite_token = re.search(r"/uitnodiging/([A-Za-z0-9_-]+)", sent_invites[-1][3]).group(1)
-r = post(f"/uitnodiging/{invite_token}", dict(password="welkom123", confirm_password="welkom123"))
+r = post(f"/uitnodiging/{invite_token}", dict(password="tuinhek-molen-4", confirm_password="tuinhek-molen-4"))
 assert "Account geactiveerd" in r.text
 assert c.get(f"/uitnodiging/{invite_token}").status_code == 410  # activation is one-time
 assert c.get("/login").status_code == 200
@@ -199,7 +205,7 @@ c.get("/autos/2")
 r = post("/autos/2/bestuurder", dict(action="add", user_id="2"))
 assert "Piet kan nu ritten registreren" in r.text and "Ontkoppelen" in r.text
 post("/logout", {})
-post("/login", dict(username="piet", password="welkom123"))
+post("/login", dict(username="piet", password="tuinhek-molen-4"))
 r = c.get("/autos"); assert "je bent bestuurder (hoofdgebruiker: Jan Jansen)" in r.text
 r = c.get("/rit/nieuw"); assert 'value="80"' in r.text   # doorlopende km-stand van Jan
 assert c.get("/autos/2").status_code == 404               # piet mag auto niet beheren
@@ -211,7 +217,7 @@ assert "niet in gebruik" not in rit(vehicle_id="1", date="2026-03-01", start_km=
 r = c.get("/export?jaar=2026"); wbp = load_workbook(BytesIO(r.data)); print("PIET", wbp.sheetnames)
 print([row for row in wbp["XY-999-Z"].iter_rows(values_only=True) if any(row)][-9:])
 post("/logout", {})
-post("/login", dict(username="jan", password="geheim123"))
+post("/login", dict(username="jan", password="fietsbel-kade-7"))
 r = c.get("/?jaar=2026"); assert "<b>Piet</b>" in r.text
 r = c.get("/rit/nieuw"); assert 'value="150"' in r.text   # jan ziet stand na piets rit
 r = c.get("/rit/6"); assert "Gereden door Piet" in r.text, r.text[:3000]
@@ -229,7 +235,7 @@ open(os.path.join(tmp, "voorbeeld_export.xlsx"), "wb").write(r.data)
 # ontkoppelen
 c.get("/autos/2"); r = post("/autos/2/bestuurder", dict(action="remove", user_id="2")); assert "geen bestuurder meer" in r.text
 post("/logout", {})
-post("/login", dict(username="piet", password="welkom123"))
+post("/login", dict(username="piet", password="tuinhek-molen-4"))
 assert "XY-999-Z" not in c.get("/autos").text
 assert c.get("/rit/1").status_code == 404
 assert c.get("/beheer").status_code == 403
@@ -259,7 +265,7 @@ aid = _re.search(r'name="id" value="(\d+)"', c.get("/adressen").text).group(1)
 r = post("/adressen", dict(action="update", id=aid, label="Bouw N", address="Bouwplaats Noord 2, Amersfoort")); assert "bijgewerkt" in r.text
 r = post("/adressen", dict(action="delete", id=aid)); assert "verwijderd" in r.text
 # isolatie: jan ziet piets adressen niet
-post("/logout", {}); post("/login", dict(username="jan", password="geheim123"))
+post("/logout", {}); post("/login", dict(username="jan", password="fietsbel-kade-7"))
 assert "Nieuw kantoor 9" not in c.get("/adressen").text
 assert "Nieuw kantoor 9" not in c.get("/rit/nieuw").text
 print("ADRESSEN OK")
@@ -267,7 +273,7 @@ print("ADRESSEN OK")
 # --- veilige, geleidelijke MFA-upgrade voor bestaande accounts
 assert "Beveilig je account met MFA" in c.get("/").text
 assert "MFA instellen" in c.get("/account").text
-r = post("/account/mfa", dict(action="start", password="geheim123"))
+r = post("/account/mfa", dict(action="start", password="fietsbel-kade-7"))
 assert "Voer de code" in r.text
 r = c.get("/account")
 secret = re.search(r'class="mfa-secret"><code>([A-Z2-7]+)</code>', r.text).group(1)
@@ -275,7 +281,7 @@ qr_data = re.search(r'class="mfa-qr" src="data:image/svg\+xml;base64,([^"]+)"', 
 qr_svg = base64.b64decode(qr_data)
 ET.fromstring(qr_svg)
 assert b"<svg" in qr_svg and "Scan deze QR-code".encode() in r.data
-r = post("/account/mfa", dict(action="enable", code=pyotp.TOTP(secret).now()))
+r = post("/account/mfa", dict(action="enable", code=fresh_code(secret)))
 assert "MFA is ingeschakeld" in r.text
 assert r.text.count('class="mfa-code"') == 2
 recovery_codes = re.findall(r'class="recovery-code">([A-F0-9]+)</code>', r.text)
@@ -287,45 +293,45 @@ with A.app.app_context():
 assert stat.S_IMODE(os.stat(os.path.join(tmp, "mfa.key")).st_mode) == 0o600
 
 post("/logout", {})
-r = post("/login", dict(username="jan", password="geheim123"), follow=False)
+r = post("/login", dict(username="jan", password="fietsbel-kade-7"), follow=False)
 assert r.status_code == 302 and r.location.endswith("/mfa/verify")
 assert 'class="mfa-code"' in c.get("/mfa/verify").text
 assert c.get("/autos").status_code == 302  # password alone is not a logged-in session
 r = post("/mfa/verify", dict(code="wrong"), follow=True)
 assert "verificatiecode klopt niet" in r.text
-r = post("/mfa/verify", dict(code=pyotp.TOTP(secret).now()), follow=False)
+r = post("/mfa/verify", dict(code=fresh_code(secret)), follow=False)
 assert r.status_code == 302
 assert c.get("/account").status_code == 200
 
 # Een herstelcode werkt één keer, daarna alleen de authenticatorcode.
 post("/logout", {})
-post("/login", dict(username="jan", password="geheim123"), follow=False)
+post("/login", dict(username="jan", password="fietsbel-kade-7"), follow=False)
 r = post("/mfa/verify", dict(code=recovery_codes[0]), follow=False)
 assert r.status_code == 302
 post("/logout", {})
-post("/login", dict(username="jan", password="geheim123"), follow=False)
+post("/login", dict(username="jan", password="fietsbel-kade-7"), follow=False)
 r = post("/mfa/verify", dict(code=recovery_codes[0]), follow=True)
 assert "verificatiecode klopt niet" in r.text
-r = post("/mfa/verify", dict(code=pyotp.TOTP(secret).now()), follow=False)
+r = post("/mfa/verify", dict(code=fresh_code(secret)), follow=False)
 assert r.status_code == 302
 
 # Recovery codes can be regenerated only after verifying the password and a factor.
-r = post("/account/mfa", dict(action="regenerate", password="geheim123", code=pyotp.TOTP(secret).now()))
+r = post("/account/mfa", dict(action="regenerate", password="fietsbel-kade-7", code=fresh_code(secret)))
 new_recovery_codes = re.findall(r'class="recovery-code">([A-F0-9]+)</code>', r.text)
 assert len(new_recovery_codes) == 10 and set(new_recovery_codes).isdisjoint(recovery_codes)
 post("/logout", {})
-post("/login", dict(username="jan", password="geheim123"), follow=False)
+post("/login", dict(username="jan", password="fietsbel-kade-7"), follow=False)
 r = post("/mfa/verify", dict(code=recovery_codes[1]), follow=True)
 assert "verificatiecode klopt niet" in r.text  # regeneration invalidates every old code
 r = post("/mfa/verify", dict(code=new_recovery_codes[0]), follow=False)
 assert r.status_code == 302
 post("/logout", {})
-post("/login", dict(username="jan", password="geheim123"), follow=False)
-r = post("/mfa/verify", dict(code=pyotp.TOTP(secret).now()), follow=False)
+post("/login", dict(username="jan", password="fietsbel-kade-7"), follow=False)
+r = post("/mfa/verify", dict(code=fresh_code(secret)), follow=False)
 assert r.status_code == 302
 
 # Disabling MFA requires both the password and a valid second factor.
-r = post("/account/mfa", dict(action="disable", password="geheim123", code=pyotp.TOTP(secret).now()))
+r = post("/account/mfa", dict(action="disable", password="fietsbel-kade-7", code=fresh_code(secret)))
 assert "MFA is uitgeschakeld" in r.text
 assert "Beveilig je account met MFA" in r.text
 

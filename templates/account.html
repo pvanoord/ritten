@@ -8,7 +8,7 @@
     <input name="home_address" value="{{ user.home_address or '' }}"></label>
   <h2>Wachtwoord wijzigen</h2>
   <label>Huidig wachtwoord <input type="password" name="old_password" autocomplete="current-password"></label>
-  <label>Nieuw wachtwoord <input type="password" name="new_password" minlength="8" autocomplete="new-password"></label>
+  <label>Nieuw wachtwoord <input type="password" name="new_password" minlength="{{ min_password }}" autocomplete="new-password"></label>
   <button class="btn primary" type="submit">Opslaan</button>
 </form>
 <section class="card form" id="mfa">
@@ -83,7 +83,7 @@
       <option value="auto">Automatisch (volgt systeem)</option>
     </select></label>
 </div>
-<script>
+<script nonce="{{ csp_nonce() }}">
 (function () {
   const sel = document.getElementById('theme');
   sel.value = document.documentElement.dataset.theme;

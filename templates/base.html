@@ -10,7 +10,7 @@
 <link rel="manifest" href="{{ url_for('manifest') }}">
 <link rel="icon" href="{{ url_for('static', filename='icon.svg') }}" type="image/svg+xml">
 <link rel="apple-touch-icon" href="{{ url_for('static', filename='icon-192.png') }}">
-<script>
+<script nonce="{{ csp_nonce() }}">
   document.documentElement.dataset.theme = localStorage.getItem('theme') || 'light';
   window.updateThemeColor = function () {
     var dark = document.documentElement.dataset.theme === 'dark' ||
@@ -38,7 +38,7 @@
     </nav>
   </details>
 </header>
-<script>
+<script nonce="{{ csp_nonce() }}">
 (function () {
   // Menu sluiten bij tikken ernaast, Escape, kiezen van een link en terugkeren via terugvegen.
   const menu = document.querySelector('.nav-menu');
@@ -60,5 +60,15 @@
   {% block content %}{% endblock %}
 </main>
 <footer>Ritten {{ VERSION }}</footer>
+<script nonce="{{ csp_nonce() }}">
+  // Bevestigingsvraag en automatisch versturen via data-attributen; de CSP staat geen onclick en dergelijke toe.
+  document.addEventListener('click', function (e) {
+    const b = e.target.closest('button[data-confirm]');
+    if (b && !window.confirm(b.dataset.confirm)) e.preventDefault();
+  });
+  document.addEventListener('change', function (e) {
+    if (e.target.matches('select[data-autosubmit]')) e.target.form.submit();
+  });
+</script>
 </body>
 </html>

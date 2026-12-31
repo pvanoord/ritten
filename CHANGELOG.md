@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.2 – 2026-12-31
+
+Beveiligingsupdate, na een controle op basis van de OWASP Top 10 (2025). Updaten wordt aangeraden. Na de update moet iedereen één keer opnieuw inloggen.
+
+- Inloggen wordt na te veel mislukte pogingen een kwartier geblokkeerd; de antwoordtijd verraadt niet meer of een gebruikersnaam bestaat
+- Uitloggen trekt de sessie ook op de server in
+- Een MFA-code werkt nog maar één keer
+- Bij het instellen van MFA meldt de app het als de klok van de server en je telefoon niet gelijk lopen
+- De app verwerkt meer verbindingen tegelijk, zodat stille browserverbindingen hem niet meer ophouden
+- Nieuwe wachtwoorden zijn minimaal 10 tekens en mogen niet makkelijk te raden zijn; bestaande wachtwoorden blijven werken
+- Na het inloggen kun je niet meer naar een andere website worden doorgestuurd
+- Excel-export: invoer die met "=" begint blijft tekst; stuurtekens en bijzondere tekens in een kenteken blokkeren de export niet meer
+- Bevestigingsvraag bij verwijderen en ontkoppelen werkt ook bij namen met een apostrof
+- Beveiligingsheaders toegevoegd, waaronder een Content Security Policy
+- Beveiligingslog van logins, MFA-wijzigingen en beheeracties (`docker compose logs`)
+- Database en sleutelbestanden zijn alleen nog leesbaar voor het account waaronder de app draait
+- Ongeldige getallen, datums en te lange invoer geven een nette melding in plaats van een serverfout
+- `cryptography` bijgewerkt naar versie 50 of nieuwer; `python app.py` start niet meer in debugmodus
+
 ## 1.0.1 – 2026-12-31
 
 - MIT-licentie toegevoegd: gratis te gebruiken, aan te passen en te verspreiden

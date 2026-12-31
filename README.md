@@ -1,6 +1,6 @@
 # Ritten – zelf gehoste kilometerregistratie
 
-> **Versie 1.0.1.** Zie [CHANGELOG.md](CHANGELOG.md).
+> **Versie 1.0.2.** Zie [CHANGELOG.md](CHANGELOG.md).
 
 Kleine webapp om ritten vanaf je telefoon bij te houden volgens de eisen van de Belastingdienst
 voor een sluitende rittenregistratie (auto van de zaak / lease, < 500 km privé).
@@ -24,7 +24,7 @@ Elke wijziging of verwijdering wordt vastgelegd in een historie (ook in de expor
 gebruiker een export maken en alle auto's beheren.
 
 **Gebruikers beheren:** maak in *Beheer* direct een gebruiker aan met naam, gebruikersnaam en wachtwoord
-(minimaal 8 tekens). Het account is meteen actief. E-mailinstellingen zijn alleen nog nodig om eerder verstuurde,
+(minimaal 10 tekens). Het account is meteen actief. E-mailinstellingen zijn alleen nog nodig om eerder verstuurde,
 openstaande uitnodigingen opnieuw te versturen. Daarvoor is een afzenderadres vereist; de SMTP-server is optioneel
 en valt dan terug op `localhost:25` zonder versleuteling. In Docker is `localhost` de container zelf, waar een lokale
 SMTP-relay bereikbaar moet zijn. Een SMTP-server kan ook expliciet worden ingevuld met STARTTLS, SSL/TLS of een
@@ -64,9 +64,16 @@ De app draait op `127.0.0.1:8000`. Zet er een reverse proxy met HTTPS voor, bijv
 
 ```
 ritten.jouwdomein.nl {
+    header Strict-Transport-Security "max-age=31536000"
     reverse_proxy 127.0.0.1:8000
 }
 ```
+
+De proxy moet het IP-adres van de bezoeker doorgeven in `X-Forwarded-For` (Caddy doet dat vanzelf; bij nginx met
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`). De inlogbeveiliging telt mislukte pogingen per
+IP-adres. Maak de app nooit rechtstreeks, zonder proxy, bereikbaar vanaf internet.
+
+Maak het beheerdersaccount direct na de installatie aan: tot die tijd kan iedereen die de site opent dat doen.
 
 Open daarna `https://ritten.jouwdomein.nl`, maak het beheerdersaccount aan en voeg je auto toe.
 
@@ -81,8 +88,20 @@ Wil je eerst zonder HTTPS testen, zet dan `SECURE_COOKIES=0` in `docker-compose.
 ```bash
 python3 -m venv venv && . venv/bin/activate
 pip install -r requirements.txt
-DATA_DIR=/var/lib/ritten gunicorn -b 127.0.0.1:8000 --preload app:app
+DATA_DIR=/var/lib/ritten gunicorn -b 127.0.0.1:8000 --threads 4 --preload app:app
 ```
+
+## Beveiliging
+
+- **Inloggen:** na 10 mislukte pogingen voor een gebruiker vanaf hetzelfde adres (of 50 per gebruiker of per adres in
+  totaal) is inloggen een kwartier geblokkeerd. Stelt de beheerder een nieuw wachtwoord in, dan vervalt de blokkade van
+  die gebruiker.
+- **Log:** logins, MFA-wijzigingen en beheeracties staan met gebruikersnaam en IP-adres in de log. Bekijk ze met
+  `docker compose logs | grep BEVEILIGING`.
+- **Klok:** MFA-codes hangen af van de tijd. Zorg dat de klok van de server automatisch gelijk loopt (`timedatectl` toont
+  dan `System clock synchronized: yes`).
+- **Bestanden:** de database en sleutels in `data/` zijn alleen leesbaar voor het account waaronder de app draait. Maak
+  back-ups met dat account of als root.
 
 ## Back-up
 
@@ -114,6 +133,7 @@ docker compose up -d --build
 ```bash
 pip install -r requirements.txt
 python3 tests/test_app.py
+python3 tests/test_security.py
 ```
 
 ## Let op

@@ -10,7 +10,7 @@
 
 <div class="card stats">
   <form method="get" class="year">
-    <select name="jaar" onchange="this.form.submit()">
+    <select name="jaar" data-autosubmit>
       {% for y in years %}<option {% if y == year %}selected{% endif %}>{{ y }}</option>{% endfor %}
     </select>
   </form>
