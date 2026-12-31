@@ -89,4 +89,8 @@ r = find(q="utrecht", van="2026-01-01")
 nxt = re.search(r'rel="next" href="([^"]+)"', r.text).group(1).replace("&amp;", "&")
 r = c.get(nxt); assert "Pagina 2 van 3" in r.text and 'value="utrecht"' in r.text and 'value="2026-01-01"' in r.text
 assert "<script>x" not in find(q='"><script>x').text
+# zoektermen horen niet in het toegangslog
+import runpy
+fmt = runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gunicorn.conf.py"))["access_log_format"]
+assert "%(U)s" in fmt and not any(x in fmt for x in ("%(r)s", "%(q)s", "%(f)s", "{"))
 print("ZOEKEN EN BLADEREN OK; versie", A.VERSION)

@@ -102,6 +102,8 @@ DATA_DIR=/var/lib/ritten gunicorn -b 127.0.0.1:8000 --threads 4 --preload app:ap
   die gebruiker.
 - **Log:** logins, MFA-wijzigingen en beheeracties staan met gebruikersnaam en IP-adres in de log. Bekijk ze met
   `docker compose logs | grep BEVEILIGING`.
+- **Toegangslog:** het log van de app bevat geen zoektermen (`gunicorn.conf.py`). Je proxy kan de volledige URL, en dus
+  gezochte adressen, wel zelf vastleggen.
 - **Klok:** MFA-codes hangen af van de tijd. Zorg dat de klok van de server automatisch gelijk loopt (`timedatectl` toont
   dan `System clock synchronized: yes`).
 - **Bestanden:** de database en sleutels in `data/` zijn alleen leesbaar voor het account waaronder de app draait. Maak

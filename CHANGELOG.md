@@ -4,6 +4,7 @@
 
 - Rittenlijst verdeeld over pagina's: standaard 20 ritten per pagina, per gebruiker in te stellen onder Account (5 t/m 200)
 - Ritten zoeken op vertrek- of aankomstadres of op de naam van een opgeslagen adres, met een periode (van / tot en met)
+- Zoektermen en datums komen niet in het toegangslog van de app
 - Bestaande databases krijgen automatisch een extra kolom voor het aantal ritten per pagina
 
 ## 1.0.2 – 2026-12-31
