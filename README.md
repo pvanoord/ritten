@@ -121,3 +121,9 @@ python3 tests/test_app.py
 Deze app is geen RRS-gecertificeerd systeem. Een handmatige registratie is toegestaan, maar de
 bewijslast ligt bij jou: vul ritten direct na afloop in en zorg dat de kilometerstanden aansluiten.
 Bewaar ondersteunend bewijs (tankbonnen, agenda, onderhoudsnota's met kilometerstand).
+
+## Licentie
+
+Ritten is gratis voor iedereen te gebruiken, aan te passen en te verspreiden, ook zakelijk, onder de
+[MIT-licentie](LICENSE). Laat de licentietekst en de naam van de maker erbij staan. De app wordt geleverd
+zonder garantie.
