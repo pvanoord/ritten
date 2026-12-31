@@ -1,6 +1,6 @@
 # Ritten – zelf gehoste kilometerregistratie
 
-> **Versie 1.0.1.** Zie [CHANGELOG.md](CHANGELOG.md).
+> **Versie 1.1-dev.** In ontwikkeling; de stabiele versie staat op de branch `main`. Zie [CHANGELOG.md](CHANGELOG.md).
 
 Kleine webapp om ritten vanaf je telefoon bij te houden volgens de eisen van de Belastingdienst
 voor een sluitende rittenregistratie (auto van de zaak / lease, < 500 km privé).
@@ -33,6 +33,10 @@ lokale relay zonder authenticatie. SMTP-wachtwoorden worden versleuteld opgeslag
 **Vaste adressen:** onder *Adressen* sla je adressen op met een naam (Werk, Klant Jansen). Bij een rit kies je
 ze met één tik, of je tikt bij het adres op "☆ Dit adres opslaan". Het thuisadres uit *Account* staat er
 automatisch bij. Adressen zijn per gebruiker.
+
+**Zoeken en bladeren:** de rittenlijst toont standaard 20 ritten per pagina; dat aantal pas je aan onder *Account*.
+Met *Ritten zoeken* vind je alle ritten van of naar een adres, eventueel binnen een periode. Hoofdletters, accenten en
+de volgorde van de woorden maken niet uit. Zonder datums wordt in alle jaren gezocht.
 
 **GPS-locatie:** bij het aankomstadres vult *Gebruik GPS-locatie* het dichtstbijzijnde Nederlandse adres in (bij
 benadering, binnen 200 meter; controleer het huisnummer). De browser stuurt de coördinaten daarvoor naar de
@@ -114,6 +118,7 @@ docker compose up -d --build
 ```bash
 pip install -r requirements.txt
 python3 tests/test_app.py
+python3 tests/test_search.py
 ```
 
 ## Let op

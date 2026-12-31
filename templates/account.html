@@ -6,6 +6,8 @@
   <p><b>{{ user.name }}</b> <span class="muted">({{ user.username }})</span></p>
   <label>Thuisadres <small>(wordt voorgesteld als vertrekadres)</small>
     <input name="home_address" value="{{ user.home_address or '' }}"></label>
+  <label>Ritten per pagina <small>({{ per_page_min }} t/m {{ per_page_max }})</small>
+    <input class="short" type="number" inputmode="numeric" name="trips_per_page" value="{{ user.trips_per_page }}" min="{{ per_page_min }}" max="{{ per_page_max }}" required></label>
   <h2>Wachtwoord wijzigen</h2>
   <label>Huidig wachtwoord <input type="password" name="old_password" autocomplete="current-password"></label>
   <label>Nieuw wachtwoord <input type="password" name="new_password" minlength="8" autocomplete="new-password"></label>

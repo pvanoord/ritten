@@ -14,6 +14,7 @@ import smtplib
 import sqlite3
 import ssl
 import time
+import unicodedata
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from functools import wraps
@@ -34,6 +35,7 @@ DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(__file__), "d
 DB_PATH = os.path.join(DATA_DIR, "ritten.db")
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")) as _f:
     VERSION = _f.read().strip()
+PER_PAGE_DEFAULT, PER_PAGE_MIN, PER_PAGE_MAX = 20, 5, 200
 KINDS = {"zakelijk": "Zakelijk", "woonwerk": "Woon-werk", "prive": "Privé"}
 
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -72,7 +74,8 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT,
     mfa_enabled INTEGER NOT NULL DEFAULT 0,
     mfa_secret TEXT,
-    auth_version INTEGER NOT NULL DEFAULT 0
+    auth_version INTEGER NOT NULL DEFAULT 0,
+    trips_per_page INTEGER NOT NULL DEFAULT 20
 );
 CREATE TABLE IF NOT EXISTS vehicles (
     id INTEGER PRIMARY KEY,
@@ -156,11 +159,25 @@ CREATE TABLE IF NOT EXISTS user_invitations (
 
 # ---------------------------------------------------------------- database
 
+def fold(text):
+    """Zoekvorm: zonder hoofdletters en accenten, postcode als '1012np'."""
+    text = unicodedata.normalize("NFKD", text or "")
+    text = "".join(ch for ch in text if not unicodedata.combining(ch)).casefold()
+    return re.sub(r"\b(\d{4})\s+([a-z]{2})\b", r"\1\2", text)
+
+
+def addr_match(text, query):
+    """Alle zoekwoorden moeten in de tekst voorkomen, in willekeurige volgorde."""
+    text = fold(text)
+    return all(word in text for word in fold(query).replace(",", " ").split())
+
+
 def db():
     if "db" not in g:
         g.db = sqlite3.connect(DB_PATH)
         g.db.row_factory = sqlite3.Row
         g.db.execute("PRAGMA foreign_keys = ON")
+        g.db.create_function("addr_match", 2, addr_match, deterministic=True)
     return g.db
 
 
@@ -180,6 +197,7 @@ def init_db():
         "mfa_enabled": "INTEGER NOT NULL DEFAULT 0",
         "mfa_secret": "TEXT",
         "auth_version": "INTEGER NOT NULL DEFAULT 0",
+        "trips_per_page": f"INTEGER NOT NULL DEFAULT {PER_PAGE_DEFAULT}",
     }
     for column, declaration in migrations.items():
         if column not in user_columns:
@@ -362,7 +380,7 @@ def render_account(recovery_codes=None):
                 setup_qr = "data:image/svg+xml;base64," + base64.b64encode(qr_svg).decode("ascii")
     response = make_response(render_template(
         "account.html", mfa_setup_secret=setup_secret, mfa_setup_qr=setup_qr,
-        recovery_codes=recovery_codes
+        recovery_codes=recovery_codes, per_page_min=PER_PAGE_MIN, per_page_max=PER_PAGE_MAX
     ))
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -618,7 +636,15 @@ def account():
     u = current_user()
     if request.method == "POST":
         home = request.form.get("home_address", "").strip()
-        db().execute("UPDATE users SET home_address=? WHERE id=?", (home, u["id"]))
+        try:
+            per_page = parse_int(request.form.get("trips_per_page", u["trips_per_page"]),
+                                 "Ritten per pagina", PER_PAGE_MIN)
+            if per_page > PER_PAGE_MAX:
+                raise ValueError(f"'Ritten per pagina' mag niet groter zijn dan {PER_PAGE_MAX}.")
+        except ValueError as e:
+            flash(str(e), "error")
+            return redirect(url_for("account"))
+        db().execute("UPDATE users SET home_address=?, trips_per_page=? WHERE id=?", (home, per_page, u["id"]))
         new = request.form.get("new_password", "")
         if new:
             if not check_password_hash(u["password_hash"], request.form.get("old_password", "")):
@@ -1017,6 +1043,37 @@ def validate_trip(f, uid, trip_id=None):
     return data, warnings
 
 
+def trip_filter(uid, year):
+    """Zoekopdracht uit de URL als (zoekvelden, WHERE, parameters); zonder zoekopdracht geldt het gekozen jaar."""
+    search = {}
+    query = request.args.get("q", "").strip()[:200]
+    if query:
+        search["q"] = query
+    for key, label in (("van", "Van"), ("tot", "Tot en met")):
+        if request.args.get(key):
+            try:
+                search[key] = parse_date(request.args[key], label)
+            except ValueError as e:
+                flash(str(e), "error")
+    if not search:
+        return search, f"{TRIP_ACCESS} AND substr(t.date,1,4)=:y", {"uid": uid, "y": year}
+    where, params = [TRIP_ACCESS], {"uid": uid, **search}
+    if query:
+        # Ook zoeken op de naam van een opgeslagen adres, bijv. "Klant Jansen".
+        match = ["addr_match(t.from_addr, :q)", "addr_match(t.to_addr, :q)"]
+        for i, a in enumerate(a for a in saved_addresses(uid) if addr_match(a["label"], query)):
+            params[f"a{i}"] = a["address"]
+            match.append(f":a{i} IN (t.from_addr, t.to_addr)")
+        where.append("(" + " OR ".join(match) + ")")
+    if "van" in search:
+        where.append("t.date >= :van")
+    if "tot" in search:
+        where.append("t.date <= :tot")
+    if search.get("van", "") > search.get("tot", "9999"):
+        flash("De begindatum ligt na de einddatum.", "error")
+    return search, " AND ".join(where), params
+
+
 @app.route("/")
 @login_required
 def index():
@@ -1024,15 +1081,25 @@ def index():
     year = request.args.get("jaar", str(date.today().year))
     if not year.isdigit():
         year = str(date.today().year)
+    search, where, params = trip_filter(uid, year)
+    count, found_km = db().execute(
+        f"SELECT COUNT(*), COALESCE(SUM(t.end_km - t.start_km), 0) FROM trips t WHERE {where}", params).fetchone()
+    per_page = current_user()["trips_per_page"]
+    pages = max(1, -(-count // per_page))
+    page = min(max(request.args.get("pagina", 1, type=int), 1), pages)
     trips = db().execute(
         "SELECT t.*, v.kenteken, d.name AS driver_name FROM trips t JOIN vehicles v ON v.id=t.vehicle_id "
-        f"JOIN users d ON d.id=t.user_id WHERE {TRIP_ACCESS} AND substr(t.date,1,4)=:y "
-        "ORDER BY t.date DESC, t.start_km DESC", {"uid": uid, "y": year}).fetchall()
+        f"JOIN users d ON d.id=t.user_id WHERE {where} "
+        "ORDER BY t.date DESC, t.start_km DESC, t.id DESC LIMIT :limit OFFSET :offset",
+        {**params, "limit": per_page, "offset": (page - 1) * per_page}).fetchall()
+    # Jaartotalen gaan altijd over het hele jaar, niet alleen over de getoonde pagina.
     totals = {k: 0 for k in KINDS}
     detour = 0
-    for t in trips:
-        totals[t["kind"]] += t["end_km"] - t["start_km"]
-        detour += t["detour_km"]
+    for kind, km, kind_detour in db().execute(
+            "SELECT t.kind, SUM(t.end_km - t.start_km), SUM(t.detour_km) FROM trips t "
+            f"WHERE {TRIP_ACCESS} AND substr(t.date,1,4)=:y GROUP BY t.kind", {"uid": uid, "y": year}):
+        totals[kind] += km
+        detour += kind_detour
     private_total = totals["prive"] + detour
     years = [r[0] for r in db().execute(
         f"SELECT DISTINCT substr(t.date,1,4) FROM trips t WHERE {TRIP_ACCESS} ORDER BY 1 DESC", {"uid": uid})]
@@ -1040,7 +1107,9 @@ def index():
         years.insert(0, str(date.today().year))
     has_vehicle = bool(user_vehicles(uid))
     return render_template("index.html", trips=trips, totals=totals, detour=detour,
-                           private_total=private_total, year=year, years=years, has_vehicle=has_vehicle)
+                           private_total=private_total, year=year, years=years, has_vehicle=has_vehicle,
+                           search=search, count=count, found_km=found_km, page=page, pages=pages,
+                           page_args=search or {"jaar": year})
 
 
 @app.route("/rit/nieuw", methods=["GET", "POST"])

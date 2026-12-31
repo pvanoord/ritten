@@ -156,6 +156,13 @@ details { margin:10px 0; } summary { cursor:pointer; color:var(--link); font-siz
 .retour:active { background:var(--fill); }
 .plate { background:#f5c400; color:#000; padding:2px 6px; border-radius:5px; margin-right:6px; font-weight:700; }
 
+/* Zoeken en bladeren */
+.search { padding:8px 16px; } .search .two input { width:100%; min-width:0; }
+.short { width:calc(5ch + 40px); }
+#ritten { margin:14px 0 6px; scroll-margin-top:70px; }
+.pager { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:10px; margin:16px 0; }
+.pager > :first-child { justify-self:start; } .pager > :last-child { justify-self:end; }
+
 .actions { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0 0; }
 .inline { display:flex; gap:8px; } .inline input, .inline select { margin:0; }
 

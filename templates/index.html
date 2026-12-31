@@ -8,6 +8,24 @@
 {% else %}
 <a class="btn primary big" href="{{ url_for('trip_form') }}">+ Nieuwe rit</a>
 
+<details class="card form search" {% if search %}open{% endif %}>
+  <summary>Ritten zoeken</summary>
+  <form method="get" action="{{ url_for('index') }}">
+    <label>Adres <small>(straat, plaats, postcode of naam van een opgeslagen adres)</small>
+      <input type="search" name="q" value="{{ search.q or '' }}" maxlength="200" autocomplete="off"></label>
+    <div class="two">
+      <label>Van <input type="date" name="van" value="{{ search.van or '' }}"></label>
+      <label>Tot en met <input type="date" name="tot" value="{{ search.tot or '' }}"></label>
+    </div>
+    <p class="muted">Zonder datums zoek je in alle jaren.</p>
+    <div class="actions">
+      <button class="btn primary" type="submit">Zoeken</button>
+      {% if search %}<a class="btn" href="{{ url_for('index') }}">Wissen</a>{% endif %}
+    </div>
+  </form>
+</details>
+
+{% if not search %}
 <div class="card stats">
   <form method="get" class="year">
     <select name="jaar" onchange="this.form.submit()">
@@ -21,6 +39,9 @@
   </div>
   <a class="btn" href="{{ url_for('export', jaar=year) }}">Excel-export {{ year }}</a>
 </div>
+{% endif %}
+
+<p class="muted" id="ritten">{% if search %}{{ count|km }} {{ 'rit' if count == 1 else 'ritten' }} gevonden · {{ found_km|km }} km{% else %}{{ count|km }} {{ 'rit' if count == 1 else 'ritten' }} in {{ year }}{% endif %}</p>
 
 {% for t in trips %}
 <div class="trip kind-{{ t.kind }}">
@@ -33,7 +54,14 @@
   {% if t.user_id == user.id %}<a class="retour" href="{{ url_for('trip_form', retour=t.id) }}" title="Retourrit">⇄</a>{% endif %}
 </div>
 {% else %}
-<p class="muted">Nog geen ritten in {{ year }}.</p>
+<p class="muted">{% if search %}Geen ritten gevonden. Probeer een kortere zoekterm of een ruimere periode.{% else %}Nog geen ritten in {{ year }}.{% endif %}</p>
 {% endfor %}
+{% if pages > 1 %}
+<nav class="pager" aria-label="Pagina's">
+  {% if page > 1 %}<a class="btn small" rel="prev" href="{{ url_for('index', pagina=page - 1, _anchor='ritten', **page_args) }}">‹ Nieuwer</a>{% else %}<span></span>{% endif %}
+  <span class="muted">Pagina {{ page }} van {{ pages }}</span>
+  {% if page < pages %}<a class="btn small" rel="next" href="{{ url_for('index', pagina=page + 1, _anchor='ritten', **page_args) }}">Ouder ›</a>{% else %}<span></span>{% endif %}
+</nav>
+{% endif %}
 {% endif %}
 {% endblock %}
